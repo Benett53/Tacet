@@ -1,0 +1,11 @@
+[package]
+name = "tacet-sign"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Kept out of the main workspace so the app does not depend on it.
+[workspace]
+
+[dependencies]
+minisign = "0.7"

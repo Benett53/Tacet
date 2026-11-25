@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tacet
+GenericName=Microphone Gate
+Comment=See and block programs that use the microphone, push-to-talk, noise filter
+Exec=tacet
+Icon=tacet
+Terminal=false
+Categories=AudioVideo;Audio;Utility;Qt;KDE;
+Keywords=microphone;mic;mute;push-to-talk;privacy;noise;suppression;pipewire;
+StartupWMClass=tacet
+StartupNotify=false

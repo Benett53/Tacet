@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#23262d"/>
+      <stop offset="1" stop-color="#0c0d10"/>
+    </linearGradient>
+    <linearGradient id="mic" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c9ced8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <!-- capsule -->
+  <rect x="98" y="40" width="60" height="112" rx="30" fill="url(#mic)"/>
+  <!-- cradle and stand -->
+  <path d="M70 120 a58 58 0 0 0 116 0" fill="none" stroke="#e6e9ef" stroke-width="14" stroke-linecap="round"/>
+  <line x1="128" y1="178" x2="128" y2="206" stroke="#e6e9ef" stroke-width="14" stroke-linecap="round"/>
+  <line x1="96" y1="210" x2="160" y2="210" stroke="#e6e9ef" stroke-width="14" stroke-linecap="round"/>
+  <!-- gate: a bar across the capsule -->
+  <rect x="84" y="88" width="88" height="18" rx="9" fill="#4cc2ff"/>
+</svg>
