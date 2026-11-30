@@ -145,9 +145,13 @@ impl Resolver {
             .map(|b| b.strip_suffix(" (deleted)").unwrap_or(b).to_string())
             .filter(|b| !b.is_empty());
         let application = facts.application.map(clean_application_name);
+        // A host binary (`wine64-preloader`, `electron`) says less than the
+        // name the program gives itself.
         let detail = binary
             .clone()
+            .filter(|b| !is_host(b))
             .or_else(|| application.clone())
+            .or_else(|| binary.clone())
             .unwrap_or_default();
 
         if facts.pid != 0 {
@@ -161,15 +165,16 @@ impl Resolver {
                     .or_insert_with(|| steam_game(app_id))
                     .clone()
                     .unwrap_or_else(|| (format!("Steam game {app_id}"), None));
+                let detail = if detail.is_empty() || detail.eq_ignore_ascii_case(&name) {
+                    "Steam game".to_string()
+                } else {
+                    format!("Steam game · {detail}")
+                };
                 return Some(Identity {
                     key: format!("steam:{app_id}"),
                     label: name,
                     icon: icon.or_else(|| Some("steam".into())),
-                    detail: if detail.is_empty() {
-                        "Steam game".into()
-                    } else {
-                        format!("Steam game · {detail}")
-                    },
+                    detail,
                 });
             }
 

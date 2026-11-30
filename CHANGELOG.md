@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Fixed: the allow/block switch and the … button in the program list did not react to clicks
+- More room throughout: larger controls, consistent text sizes and spacing on every page
+- Proton games show the game executable instead of the Wine loader under their name
+
 ## 0.2.0
 
 - Programs page redesigned: one list with icon, name, state and an allow/block switch; mute, input choice and forget moved to a menu (… button or right-click)

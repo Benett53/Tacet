@@ -9,7 +9,7 @@ use egui::{
 };
 
 use super::icons::{self, Icon};
-use super::theme::{Palette, ROW_CORNER};
+use super::theme::{CONTROL_HEIGHT, Palette, ROW_CORNER, TEXT_BODY};
 
 // Deliberately chunky: the point of the slider is that it can be grabbed and
 // dragged without aiming carefully.
@@ -114,7 +114,7 @@ pub fn icon_button(
     active: bool,
     palette: &Palette,
 ) -> Response {
-    let size = Vec2::splat(30.0);
+    let size = Vec2::splat(CONTROL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -157,11 +157,13 @@ pub fn icon_button(
 
 /// Text button with a subtle surface, used in the settings panel.
 pub fn chip_button(ui: &mut Ui, label: &str, active: bool, palette: &Palette) -> Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), FontId::proportional(14.0), palette.text);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(TEXT_BODY),
+        palette.text,
+    );
 
-    let size = Vec2::new(galley.size().x + 22.0, 28.0);
+    let size = Vec2::new(galley.size().x + 30.0, CONTROL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -190,7 +192,7 @@ pub fn chip_button(ui: &mut Ui, label: &str, active: bool, palette: &Palette) ->
             rect.center(),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(14.0),
+            FontId::proportional(TEXT_BODY),
             if active { palette.accent } else { palette.text },
         );
     }
@@ -220,7 +222,7 @@ pub fn colour_swatch(ui: &mut Ui, colour: Color32, active: bool, palette: &Palet
 
 /// Height of the editable percentage field. Generous on purpose: the old
 /// interface had a cramped 30×20 box that was awkward to hit.
-const NUMBER_FIELD_HEIGHT: f32 = 30.0;
+const NUMBER_FIELD_HEIGHT: f32 = CONTROL_HEIGHT;
 
 /// Editable number box.
 ///
@@ -244,7 +246,7 @@ pub fn number_field(
     let response = ui.add_sized(
         Vec2::new(width, NUMBER_FIELD_HEIGHT),
         egui::TextEdit::singleline(&mut buffer)
-            .font(FontId::proportional(15.0))
+            .font(FontId::proportional(TEXT_BODY))
             .horizontal_align(Align::Center)
             .margin(egui::Margin::symmetric(2, 4))
             .text_color(palette.text),
@@ -289,7 +291,7 @@ pub fn number_field(
 
 /// On/off switch: accent when on, red when off.
 pub fn switch(ui: &mut Ui, on: bool, palette: &Palette) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(42.0, 24.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(46.0, 26.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let how_on = ui.ctx().animate_bool(response.id, on);
         let track = if on { palette.accent } else { palette.danger };
@@ -299,9 +301,9 @@ pub fn switch(ui: &mut Ui, on: bool, palette: &Palette) -> Response {
             track.gamma_multiply(0.85)
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, 12.0, track);
-        let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how_on);
-        painter.circle_filled(pos2(x, rect.center().y), 9.0, palette.background);
+        painter.rect_filled(rect, 13.0, track);
+        let x = egui::lerp((rect.left() + 13.0)..=(rect.right() - 13.0), how_on);
+        painter.circle_filled(pos2(x, rect.center().y), 10.0, palette.background);
     }
     response
 }
@@ -316,7 +318,7 @@ pub fn nav_item(
     palette: &Palette,
 ) -> Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if active {
@@ -332,7 +334,7 @@ pub fn nav_item(
             pos2(rect.left() + 38.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(14.5),
+            FontId::proportional(TEXT_BODY),
             colour,
         );
         if dot {

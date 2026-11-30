@@ -45,6 +45,20 @@ impl Palette {
     }
 }
 
+/// Type scale, used everywhere so text sizes stay consistent.
+pub const TEXT_BODY: f32 = 15.0;
+pub const TEXT_SMALL: f32 = 13.5;
+pub const TEXT_CAPTION: f32 = 12.0;
+/// Line height for wrapped secondary text, so hints do not read cramped.
+pub const HINT_LINE: f32 = 20.0;
+
+/// Spacing scale: inside a group, between related controls, between sections.
+pub const GAP_S: f32 = 6.0;
+pub const GAP_M: f32 = 14.0;
+pub const GAP_L: f32 = 30.0;
+/// Height of buttons, chips, fields and drop-down lists.
+pub const CONTROL_HEIGHT: f32 = 34.0;
+
 pub const WINDOW_CORNER: CornerRadius = CornerRadius::same(10);
 pub const ROW_CORNER: CornerRadius = CornerRadius::same(8);
 
@@ -132,7 +146,21 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     // so following the system theme would only produce an unreadable flash.
     ctx.all_styles_mut(|style| {
         style.visuals = visuals.clone();
-        style.spacing.item_spacing = egui::vec2(7.0, 8.0);
+        style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+        style.spacing.button_padding = egui::vec2(12.0, 7.0);
+        style.spacing.interact_size = egui::vec2(40.0, CONTROL_HEIGHT);
+        style.spacing.icon_width = 18.0;
+        style.spacing.icon_width_inner = 10.0;
+        style.spacing.icon_spacing = 10.0;
+        style.spacing.menu_margin = egui::Margin::same(10);
+        style.spacing.combo_height = 320.0;
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::proportional(TEXT_BODY),
+        );
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(TEXT_BODY));
         style.spacing.scroll.bar_width = 7.0;
         style.spacing.scroll.floating = true;
         // Interaction feels snappier without egui's default fade animations.

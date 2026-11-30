@@ -26,14 +26,17 @@ use crate::tray::{Tab, Tray, TrayMessage, TrayState};
 use crate::update::{self, Status, Updater};
 use appicon::IconCache;
 use icons::Icon;
-use theme::{ACCENT_CHOICES, Palette, accent_to_hex, parse_accent};
+use theme::{
+    ACCENT_CHOICES, GAP_L, GAP_M, GAP_S, HINT_LINE, Palette, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL,
+    accent_to_hex, parse_accent,
+};
 use widgets::{chip_button, colour_swatch, icon_button, nav_item, number_field, slider, switch};
 
 pub const WINDOW_WIDTH: f32 = 1100.0;
 pub const WINDOW_HEIGHT: f32 = 700.0;
 pub const MIN_WIDTH: f32 = 900.0;
 pub const MIN_HEIGHT: f32 = 520.0;
-const SIDEBAR_WIDTH: f32 = 210.0;
+const SIDEBAR_WIDTH: f32 = 230.0;
 /// Where the window waits before it is first shown.
 pub const OFFSCREEN: egui::Pos2 = egui::pos2(-32000.0, -32000.0);
 
@@ -45,6 +48,7 @@ const FILTER_DEBOUNCE: Duration = Duration::from_millis(350);
 const STATUS_WIDTH: f32 = 190.0;
 const CONTROLS_WIDTH: f32 = 170.0;
 const ROW_ICON: f32 = 32.0;
+const ROW_MARGIN: egui::Margin = egui::Margin::symmetric(16, 14);
 const SUCCESS: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x97);
 const WARNING: Color32 = Color32::from_rgb(0xFF, 0xB4, 0x54);
 
@@ -775,7 +779,7 @@ impl eframe::App for App {
             .exact_size(SIDEBAR_WIDTH)
             .frame(egui::Frame {
                 fill: palette.surface,
-                inner_margin: egui::Margin::symmetric(12, 14),
+                inner_margin: egui::Margin::symmetric(16, 22),
                 stroke: egui::Stroke::new(1.0, palette.border),
                 ..Default::default()
             })
@@ -783,7 +787,7 @@ impl eframe::App for App {
 
         let frame = egui::Frame {
             fill: palette.background,
-            inner_margin: egui::Margin::symmetric(24, 18),
+            inner_margin: egui::Margin::symmetric(36, 28),
             ..Default::default()
         };
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -793,12 +797,16 @@ impl eframe::App for App {
                 View::Hotkeys => "Shortcuts",
                 View::Settings => "Settings",
             };
-            ui.label(RichText::new(title).size(20.0).strong().color(palette.text));
-            ui.add_space(10.0);
+            ui.label(RichText::new(title).size(22.0).strong().color(palette.text));
+            ui.add_space(GAP_M);
 
             if let Some(message) = &self.notice {
-                ui.label(RichText::new(message).size(13.0).color(palette.danger));
-                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(message)
+                        .size(TEXT_SMALL)
+                        .color(palette.danger),
+                );
+                ui.add_space(GAP_S);
             }
 
             // The status line sits at the bottom; the page gets the rest.
@@ -823,13 +831,15 @@ impl eframe::App for App {
             });
 
             if let Some((text, _, error)) = &self.status {
-                ui.add_space(6.0);
+                ui.add_space(GAP_S);
                 let colour = if *error {
                     palette.danger
                 } else {
                     palette.text_dim
                 };
-                ui.add(egui::Label::new(RichText::new(text).size(13.0).color(colour)).truncate());
+                ui.add(
+                    egui::Label::new(RichText::new(text).size(TEXT_SMALL).color(colour)).truncate(),
+                );
             }
         });
     }
@@ -849,7 +859,7 @@ impl App {
                     .color(palette.text),
             );
         });
-        ui.add_space(18.0);
+        ui.add_space(GAP_L);
 
         let update_ready = self.parts.updater.available().is_some();
         for (view, icon, label) in [
@@ -863,7 +873,7 @@ impl App {
                 self.view = view;
                 self.recording = None;
             }
-            ui.add_space(2.0);
+            ui.add_space(GAP_S);
         }
 
         // State at a glance, whatever page is open.
@@ -874,21 +884,25 @@ impl App {
             } else {
                 "Noise filter off"
             };
-            ui.label(RichText::new(filter).size(12.5).color(palette.text_dim));
+            ui.label(
+                RichText::new(filter)
+                    .size(TEXT_SMALL)
+                    .color(palette.text_dim),
+            );
             let recording = self.snapshot.recorders.len();
             let line = match recording {
                 0 => "Nothing recording".to_string(),
                 1 => "1 program recording".to_string(),
                 n => format!("{n} programs recording"),
             };
-            ui.label(RichText::new(line).size(12.5).color(palette.text_dim));
+            ui.label(RichText::new(line).size(TEXT_SMALL).color(palette.text_dim));
             ui.label(
                 RichText::new(if muted {
                     "Microphone muted"
                 } else {
                     "Microphone on"
                 })
-                .size(13.5)
+                .size(TEXT_SMALL)
                 .strong()
                 .color(if muted {
                     palette.danger
@@ -899,22 +913,26 @@ impl App {
         });
     }
 
+    /// Heading of a group of settings. Brings its own space above, so
+    /// callers never add any before it.
     fn section(&self, ui: &mut egui::Ui, title: impl Into<String>) {
-        ui.add_space(4.0);
+        ui.add_space(GAP_L - GAP_M);
         ui.label(
             RichText::new(title.into().to_uppercase())
-                .size(11.5)
+                .size(TEXT_CAPTION)
                 .color(self.palette.text_dim)
-                .font(FontId::proportional(11.5)),
+                .extra_letter_spacing(0.6),
         );
-        ui.add_space(3.0);
+        ui.add_space(GAP_S);
     }
 
+    /// Explanation under a control, wrapped with room between the lines.
     fn hint(&self, ui: &mut egui::Ui, text: impl Into<String>) {
         ui.add(
             egui::Label::new(
                 RichText::new(text.into())
-                    .size(12.5)
+                    .size(TEXT_SMALL)
+                    .line_height(Some(HINT_LINE))
                     .color(self.palette.text_dim),
             )
             .wrap(),
@@ -988,7 +1006,7 @@ impl App {
     fn apps_view(&mut self, ui: &mut egui::Ui) {
         let palette = self.palette;
         self.mic_card(ui);
-        ui.add_space(16.0);
+        ui.add_space(GAP_L);
 
         let rows = self.program_rows();
         if rows.is_empty() {
@@ -1010,11 +1028,11 @@ impl App {
             self.apply_row_action(&key, &label, chosen);
         }
 
-        ui.add_space(12.0);
+        ui.add_space(GAP_M);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("More options per program: the … button or a right-click.")
-                    .size(12.5)
+                    .size(TEXT_SMALL)
                     .color(palette.text_dim),
             );
             let history = rows
@@ -1077,117 +1095,114 @@ impl App {
             }
         };
 
-        let inner = egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(12, 9))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // Icon, or the first letter on a tile.
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(ROW_ICON), Sense::hover());
-                    match &texture {
-                        Some(texture) => {
-                            egui::Image::new(texture).paint_at(ui, rect);
-                        }
-                        None => {
-                            ui.painter().rect_filled(rect, 8.0, palette.surface_hover);
-                            ui.painter().text(
-                                rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                initial(&row.label),
-                                FontId::proportional(16.0),
-                                palette.text,
-                            );
-                        }
+        let inner = row_frame(ui, &palette, |ui| {
+            ui.horizontal(|ui| {
+                // Icon, or the first letter on a tile.
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ROW_ICON), Sense::hover());
+                match &texture {
+                    Some(texture) => {
+                        egui::Image::new(texture).paint_at(ui, rect);
                     }
-                    ui.add_space(6.0);
+                    None => {
+                        ui.painter().rect_filled(rect, 8.0, palette.surface_hover);
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initial(&row.label),
+                            FontId::proportional(16.0),
+                            palette.text,
+                        );
+                    }
+                }
+                ui.add_space(GAP_S);
 
-                    let spacing = ui.spacing().item_spacing.x;
-                    let name_width =
-                        (ui.available_width() - STATUS_WIDTH - CONTROLS_WIDTH - 2.0 * spacing)
-                            .max(80.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(name_width, ROW_ICON),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(name_width);
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            if row.detail.is_empty() {
-                                // One line: centre it on the icon.
-                                ui.add_space(6.0);
-                            }
-                            let name_colour = if running {
-                                palette.text
-                            } else {
-                                palette.text.gamma_multiply(0.8)
-                            };
+                let spacing = ui.spacing().item_spacing.x;
+                let name_width =
+                    (ui.available_width() - STATUS_WIDTH - CONTROLS_WIDTH - 2.0 * spacing)
+                        .max(80.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(name_width, ROW_ICON),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(name_width);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        if row.detail.is_empty() {
+                            // One line: centre it on the icon.
+                            ui.add_space(GAP_S);
+                        }
+                        let name_colour = if running {
+                            palette.text
+                        } else {
+                            palette.text.gamma_multiply(0.8)
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&row.label).size(TEXT_BODY).color(name_colour),
+                            )
+                            .truncate(),
+                        );
+                        if !row.detail.is_empty() {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&row.label).size(15.0).color(name_colour),
+                                    RichText::new(&row.detail)
+                                        .size(TEXT_SMALL)
+                                        .color(palette.text_dim),
                                 )
                                 .truncate(),
                             );
-                            if !row.detail.is_empty() {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&row.detail)
-                                            .size(12.0)
-                                            .color(palette.text_dim),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        },
-                    );
+                        }
+                    },
+                );
 
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(STATUS_WIDTH, ROW_ICON),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_width(STATUS_WIDTH);
-                            let (dot, _) =
-                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            if running || blocked {
-                                ui.painter().circle_filled(dot.center(), 4.0, colour);
-                            }
-                            ui.add(
-                                egui::Label::new(RichText::new(&status).size(13.5).color(colour))
-                                    .truncate(),
-                            );
-                        },
-                    );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(STATUS_WIDTH, ROW_ICON),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_width(STATUS_WIDTH);
+                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        if running || blocked {
+                            ui.painter().circle_filled(dot.center(), 4.0, colour);
+                        }
+                        ui.add(
+                            egui::Label::new(RichText::new(&status).size(TEXT_SMALL).color(colour))
+                                .truncate(),
+                        );
+                    },
+                );
 
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(CONTROLS_WIDTH, ROW_ICON),
-                        Layout::right_to_left(Align::Center),
-                        |ui| {
-                            ui.set_width(CONTROLS_WIDTH);
-                            let more = icon_button(ui, Icon::More, "More options", false, &palette);
-                            egui::Popup::menu(&more).show(|ui| {
-                                if let Some(chosen) = self.row_menu(ui, row) {
-                                    action = Some(chosen);
-                                }
-                            });
-                            ui.add_space(6.0);
-                            let tip = if blocked {
-                                "Allow this program to hear the microphone"
-                            } else {
-                                "Block: the program only receives silence"
-                            };
-                            if switch(ui, !blocked, &palette).on_hover_text(tip).clicked() {
-                                action = Some(RowAction::SetBlocked(!blocked));
+                ui.allocate_ui_with_layout(
+                    Vec2::new(CONTROLS_WIDTH, ROW_ICON),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.set_width(CONTROLS_WIDTH);
+                        let more = icon_button(ui, Icon::More, "More options", false, &palette);
+                        egui::Popup::menu(&more).show(|ui| {
+                            if let Some(chosen) = self.row_menu(ui, row) {
+                                action = Some(chosen);
                             }
-                            ui.label(
-                                RichText::new(if blocked { "Blocked" } else { "Allowed" })
-                                    .size(13.0)
-                                    .color(if blocked {
-                                        palette.danger
-                                    } else {
-                                        palette.text_dim
-                                    }),
-                            );
-                        },
-                    );
-                });
+                        });
+                        ui.add_space(GAP_S);
+                        let tip = if blocked {
+                            "Allow this program to hear the microphone"
+                        } else {
+                            "Block: the program only receives silence"
+                        };
+                        if switch(ui, !blocked, &palette).on_hover_text(tip).clicked() {
+                            action = Some(RowAction::SetBlocked(!blocked));
+                        }
+                        ui.label(
+                            RichText::new(if blocked { "Blocked" } else { "Allowed" })
+                                .size(TEXT_SMALL)
+                                .color(if blocked {
+                                    palette.danger
+                                } else {
+                                    palette.text_dim
+                                }),
+                        );
+                    },
+                );
             });
+        });
 
         let rect = inner.response.rect;
         ui.painter().hline(
@@ -1195,7 +1210,7 @@ impl App {
             rect.bottom(),
             egui::Stroke::new(1.0, palette.border),
         );
-        inner.response.interact(Sense::click()).context_menu(|ui| {
+        inner.response.context_menu(|ui| {
             if let Some(chosen) = self.row_menu(ui, row) {
                 action = Some(chosen);
             }
@@ -1221,12 +1236,12 @@ impl App {
             facts.push(format!("{} streams", row.streams));
         }
         if !facts.is_empty() {
-            ui.label(RichText::new(facts.join(" · ")).size(12.0).weak());
+            ui.label(RichText::new(facts.join(" · ")).size(TEXT_SMALL).weak());
         }
         if running && let Some(source) = &row.source {
             ui.label(
                 RichText::new(format!("Records from {}", self.source_label(source)))
-                    .size(12.0)
+                    .size(TEXT_SMALL)
                     .weak(),
             );
         }
@@ -1247,7 +1262,7 @@ impl App {
 
         ui.label(
             RichText::new("Microphone for this program")
-                .size(12.0)
+                .size(TEXT_SMALL)
                 .weak(),
         );
         if ui
@@ -1316,7 +1331,7 @@ impl App {
         egui::Frame::NONE
             .fill(palette.surface)
             .corner_radius(theme::ROW_CORNER)
-            .inner_margin(egui::Margin::same(14))
+            .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if big_mic_button(ui, muted, &palette)
@@ -1325,7 +1340,7 @@ impl App {
                     {
                         self.set_mic_muted(!muted);
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(GAP_M);
                     ui.vertical(|ui| {
                         let title = if muted {
                             if ptt {
@@ -1338,7 +1353,7 @@ impl App {
                         } else {
                             "Microphone on"
                         };
-                        ui.label(RichText::new(title).size(17.0).strong().color(if muted {
+                        ui.label(RichText::new(title).size(18.0).strong().color(if muted {
                             palette.danger
                         } else {
                             palette.text
@@ -1350,7 +1365,7 @@ impl App {
                             } else {
                                 hint
                             })
-                            .size(12.5)
+                            .size(TEXT_SMALL)
                             .color(palette.text_dim),
                         );
                     });
@@ -1369,12 +1384,12 @@ impl App {
                             });
                         ui.label(
                             RichText::new("Default input")
-                                .size(13.0)
+                                .size(TEXT_SMALL)
                                 .color(palette.text_dim),
                         );
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(GAP_M);
                 level_meter(ui, if muted { 0.0 } else { self.peak }, &palette);
             });
 
@@ -1413,7 +1428,10 @@ impl App {
         let mut on = self.filter_on() || self.filter_switch_pending;
         ui.add_enabled_ui(!busy && (plugin.is_some() || on), |ui| {
             if ui
-                .checkbox(&mut on, RichText::new("Filter the microphone").size(14.5))
+                .checkbox(
+                    &mut on,
+                    RichText::new("Filter the microphone").size(TEXT_BODY),
+                )
                 .changed()
             {
                 self.set_filter(on);
@@ -1438,8 +1456,12 @@ impl App {
             );
         }
 
-        ui.add_space(8.0);
-        ui.label(RichText::new("Engine").size(13.0).color(palette.text_dim));
+        ui.add_space(GAP_M);
+        ui.label(
+            RichText::new("Engine")
+                .size(TEXT_SMALL)
+                .color(palette.text_dim),
+        );
         ui.horizontal(|ui| {
             for candidate in [FilterEngine::DeepFilter, FilterEngine::Rnnoise] {
                 let installed = filter::plugin_path(candidate).is_some();
@@ -1471,10 +1493,10 @@ impl App {
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(GAP_M);
         ui.label(
             RichText::new("Microphone")
-                .size(13.0)
+                .size(TEXT_SMALL)
                 .color(palette.text_dim),
         );
         let microphone = self.filter_microphone().unwrap_or_default();
@@ -1508,7 +1530,7 @@ impl App {
             self.send_rules();
         }
 
-        ui.add_space(8.0);
+        ui.add_space(GAP_M);
         let mut changed = false;
         match engine {
             FilterEngine::DeepFilter => {
@@ -1518,7 +1540,7 @@ impl App {
                     changed = true;
                 }
                 self.hint(ui, "How far noise is pushed down. 100 removes it entirely.");
-                ui.add_space(4.0);
+                ui.add_space(GAP_M);
                 let mut value = i32::from(self.config.filter.min_threshold_db);
                 if self.slider_row(ui, "Speech threshold (dB)", &mut value, (-15, 35), "thr") {
                     self.config.filter.min_threshold_db = value as i8;
@@ -1547,11 +1569,13 @@ impl App {
             self.filter_dirty = Some(Instant::now());
         }
 
-        ui.add_space(10.0);
         self.section(ui, "Input level");
         let mut enabled = self.config.level.enabled;
         if ui
-            .checkbox(&mut enabled, RichText::new("Hold the level").size(14.5))
+            .checkbox(
+                &mut enabled,
+                RichText::new("Hold the level").size(TEXT_BODY),
+            )
             .changed()
         {
             self.config.level.enabled = enabled;
@@ -1592,7 +1616,7 @@ impl App {
         id: &str,
     ) -> bool {
         let palette = self.palette;
-        ui.label(RichText::new(label).size(13.0).color(palette.text));
+        ui.label(RichText::new(label).size(TEXT_SMALL).color(palette.text));
         let mut changed = false;
         ui.horizontal(|ui| {
             let width =
@@ -1657,10 +1681,13 @@ impl App {
             },
         );
 
-        ui.add_space(8.0);
         self.section(ui, "Shortcuts");
         if let Some(problem) = &self.parts.hotkeys.problem {
-            ui.label(RichText::new(problem).size(13.0).color(palette.danger));
+            ui.label(
+                RichText::new(problem)
+                    .size(TEXT_SMALL)
+                    .color(palette.danger),
+            );
         }
         for action in Action::ALL {
             let relevant = match action {
@@ -1669,11 +1696,15 @@ impl App {
                 Action::PushToMute => !ptt,
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new(action.label()).size(14.0).color(if relevant {
-                    palette.text
-                } else {
-                    palette.text_dim
-                }));
+                ui.label(
+                    RichText::new(action.label())
+                        .size(TEXT_BODY)
+                        .color(if relevant {
+                            palette.text
+                        } else {
+                            palette.text_dim
+                        }),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let current = self.shortcut(action).to_string();
                     let enabled = self.parts.hotkeys.available();
@@ -1702,10 +1733,14 @@ impl App {
                 });
             });
             if let Some(problem) = self.shortcut_problems.get(&action) {
-                ui.label(RichText::new(problem).size(12.5).color(palette.danger));
+                ui.label(
+                    RichText::new(problem)
+                        .size(TEXT_SMALL)
+                        .color(palette.danger),
+                );
             }
         }
-        ui.add_space(4.0);
+        ui.add_space(GAP_S);
         self.hint(
             ui,
             "Esc cancels. Shortcuts also appear in System Settings > Keyboard > \
@@ -1713,7 +1748,6 @@ impl App {
              pick one you do not type with (F13–F24, Pause, a combination).",
         );
 
-        ui.add_space(8.0);
         self.section(ui, "Command line");
         self.hint(
             ui,
@@ -1723,7 +1757,7 @@ impl App {
             RichText::new(
                 "tacet --toggle-mute | --mute | --unmute\ntacet --toggle-filter | --level 150",
             )
-            .size(12.5)
+            .size(TEXT_SMALL)
             .family(egui::FontFamily::Monospace)
             .color(palette.text),
         );
@@ -1737,25 +1771,24 @@ impl App {
         changed |= ui
             .checkbox(
                 &mut self.config.settings.notify_new,
-                RichText::new("When a program records for the first time").size(14.0),
+                RichText::new("When a program records for the first time").size(TEXT_BODY),
             )
             .changed();
         changed |= ui
             .checkbox(
                 &mut self.config.settings.notify_blocked,
-                RichText::new("When a blocked program tries to record").size(14.0),
+                RichText::new("When a blocked program tries to record").size(TEXT_BODY),
             )
             .changed();
 
-        ui.add_space(8.0);
         self.section(ui, "Appearance");
         changed |= ui
             .checkbox(
                 &mut self.config.settings.oled_black,
-                RichText::new("True black").size(14.0),
+                RichText::new("True black").size(TEXT_BODY),
             )
             .changed();
-        ui.add_space(4.0);
+        ui.add_space(GAP_S);
         ui.horizontal(|ui| {
             let current = parse_accent(&self.config.settings.accent);
             for (name, hex) in ACCENT_CHOICES {
@@ -1770,12 +1803,11 @@ impl App {
             }
         });
 
-        ui.add_space(8.0);
         self.section(ui, "System");
         changed |= ui
             .checkbox(
                 &mut self.config.settings.close_to_tray,
-                RichText::new("Keep running in the tray when the window is closed").size(14.0),
+                RichText::new("Keep running in the tray when the window is closed").size(TEXT_BODY),
             )
             .changed();
         self.hint(
@@ -1783,12 +1815,12 @@ impl App {
             "Blocking, shortcuts and the level lock only work while Tacet runs. \
              Quit from the tray menu.",
         );
-        ui.add_space(4.0);
+        ui.add_space(GAP_S);
         let mut autostart_enabled = self.config.settings.start_at_login;
         if ui
             .checkbox(
                 &mut autostart_enabled,
-                RichText::new("Start at login").size(14.0),
+                RichText::new("Start at login").size(TEXT_BODY),
             )
             .changed()
         {
@@ -1801,7 +1833,6 @@ impl App {
             }
         }
 
-        ui.add_space(8.0);
         self.section(ui, "Updates");
         changed |= self.updates(ui, ctx);
 
@@ -1830,7 +1861,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!("Version {}", update::CURRENT_VERSION))
-                    .size(14.0)
+                    .size(TEXT_BODY)
                     .color(self.palette.text),
             );
             if !line.is_empty() {
@@ -1839,11 +1870,13 @@ impl App {
                     Status::Failed(_) => self.palette.danger,
                     _ => dim,
                 };
-                ui.add(egui::Label::new(RichText::new(line).size(13.0).color(colour)).truncate());
+                ui.add(
+                    egui::Label::new(RichText::new(line).size(TEXT_SMALL).color(colour)).truncate(),
+                );
             }
         });
 
-        ui.add_space(4.0);
+        ui.add_space(GAP_S);
         let busy = matches!(
             status,
             Status::Checking | Status::Downloading(..) | Status::Installing
@@ -1866,11 +1899,11 @@ impl App {
             }
         });
 
-        ui.add_space(4.0);
+        ui.add_space(GAP_S);
         let changed = ui
             .checkbox(
                 &mut self.config.settings.check_updates,
-                RichText::new("Check automatically once a day").size(14.0),
+                RichText::new("Check automatically once a day").size(TEXT_BODY),
             )
             .changed();
         if changed {
@@ -1938,6 +1971,31 @@ fn initial(label: &str) -> String {
         .find(|c| c.is_alphanumeric())
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_else(|| "?".into())
+}
+
+/// Frame of one program row. The returned response is the row's own, for
+/// the right-click menu. It is registered as the background of the row, so
+/// the switch and the … button inside stay on top and get their clicks; a
+/// row-sized response added after the contents would swallow them.
+fn row_frame<R>(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let scope = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+        egui::Frame::NONE
+            .inner_margin(ROW_MARGIN)
+            .show(ui, add_contents)
+            .inner
+    });
+    if scope.response.hovered() {
+        ui.painter().rect_filled(
+            scope.response.rect,
+            theme::ROW_CORNER,
+            palette.surface.gamma_multiply(0.5),
+        );
+    }
+    scope
 }
 
 fn view_of(tab: Tab) -> View {
@@ -2051,5 +2109,103 @@ mod tests {
         assert_eq!(ago(now - 7200), "2 h ago");
         assert_eq!(ago(now - 90_000), "yesterday");
         assert_eq!(ago(now - 3 * 86_400), "3 days ago");
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    /// Lay out `build` three times: once to settle, then press and release
+    /// the mouse at `at`. Returns whether `build` reported a click.
+    fn click(at: egui::Pos2, mut build: impl FnMut(&mut egui::Ui) -> bool) -> bool {
+        let ctx = egui::Context::default();
+        let mut clicked = false;
+        let frames = [
+            vec![],
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                clicked |= build(ui);
+            });
+            output.textures_delta.clear();
+        }
+        clicked
+    }
+
+    #[test]
+    fn the_switch_in_a_program_row_takes_clicks() {
+        let palette = Palette::new(true, theme::DEFAULT_ACCENT);
+        let mut switch_rect = egui::Rect::NOTHING;
+        // First pass only to learn where the switch is.
+        let _ = click(egui::pos2(-10.0, -10.0), |ui| {
+            row_frame(ui, &palette, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(400.0);
+                    let response = switch(ui, true, &palette);
+                    switch_rect = response.rect;
+                });
+            });
+            false
+        });
+        assert!(switch_rect.is_positive());
+        let clicked = click(switch_rect.center(), |ui| {
+            let mut hit = false;
+            row_frame(ui, &palette, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(400.0);
+                    hit = switch(ui, true, &palette).clicked();
+                });
+            });
+            hit
+        });
+        assert!(clicked, "a click on the switch must reach it, not the row");
+    }
+
+    #[test]
+    fn the_more_button_in_a_program_row_takes_clicks() {
+        let palette = Palette::new(true, theme::DEFAULT_ACCENT);
+        let mut at = egui::Rect::NOTHING;
+        let _ = click(egui::pos2(-10.0, -10.0), |ui| {
+            row_frame(ui, &palette, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(500.0);
+                    at = icon_button(ui, Icon::More, "More", false, &palette).rect;
+                });
+            });
+            false
+        });
+        let clicked = click(at.center(), |ui| {
+            let mut hit = false;
+            row_frame(ui, &palette, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(500.0);
+                    hit = icon_button(ui, Icon::More, "More", false, &palette).clicked();
+                });
+            });
+            hit
+        });
+        assert!(clicked);
     }
 }
