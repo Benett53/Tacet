@@ -13,14 +13,13 @@ pub enum Icon {
     Close,
     /// Two sliders.
     Settings,
+    /// Three dots: more options.
+    More,
     /// Sound wave: the noise filter.
     Wave,
     Keyboard,
     Mic,
     MicMuted,
-    /// Circle with a bar: blocked.
-    Block,
-    Trash,
 }
 
 /// Side of the design grid.
@@ -82,6 +81,12 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, color: Color32, backgroun
             }
         }
 
+        Icon::More => {
+            for x in [4.0, 8.0, 12.0] {
+                painter.circle_filled(canvas.at(x, 8.0), canvas.length(1.3), color);
+            }
+        }
+
         Icon::Wave => {
             // Bars of different height, like a level display.
             for (x, half) in [
@@ -134,37 +139,6 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, color: Color32, backgroun
                 );
                 painter.line_segment([canvas.at(2.4, 2.4), canvas.at(13.6, 13.6)], stroke);
             }
-        }
-
-        Icon::Block => {
-            painter.circle_stroke(canvas.at(8.0, 8.0), canvas.length(6.0), stroke);
-            painter.line_segment([canvas.at(3.8, 12.2), canvas.at(12.2, 3.8)], stroke);
-        }
-
-        Icon::Trash => {
-            painter.line_segment([canvas.at(2.8, 4.6), canvas.at(13.2, 4.6)], stroke);
-
-            // Lid handle.
-            painter.add(Shape::line(
-                vec![
-                    canvas.at(6.3, 4.6),
-                    canvas.at(6.3, 2.6),
-                    canvas.at(9.7, 2.6),
-                    canvas.at(9.7, 4.6),
-                ],
-                stroke,
-            ));
-
-            // Body.
-            painter.add(Shape::line(
-                vec![
-                    canvas.at(4.3, 4.6),
-                    canvas.at(5.1, 13.6),
-                    canvas.at(10.9, 13.6),
-                    canvas.at(11.7, 4.6),
-                ],
-                stroke,
-            ));
         }
     }
 }

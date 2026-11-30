@@ -27,26 +27,26 @@ use crate::update::{self, Status, Updater};
 use appicon::IconCache;
 use icons::Icon;
 use theme::{ACCENT_CHOICES, Palette, accent_to_hex, parse_accent};
-use widgets::{
-    chip_button, colour_swatch, dropdown, icon_button, list_option, nav_item, number_field, slider,
-};
+use widgets::{chip_button, colour_swatch, icon_button, nav_item, number_field, slider, switch};
 
-pub const WINDOW_WIDTH: f32 = 940.0;
-pub const WINDOW_HEIGHT: f32 = 640.0;
-pub const MIN_WIDTH: f32 = 720.0;
-pub const MIN_HEIGHT: f32 = 480.0;
+pub const WINDOW_WIDTH: f32 = 1100.0;
+pub const WINDOW_HEIGHT: f32 = 700.0;
+pub const MIN_WIDTH: f32 = 900.0;
+pub const MIN_HEIGHT: f32 = 520.0;
 const SIDEBAR_WIDTH: f32 = 210.0;
 /// Where the window waits before it is first shown.
 pub const OFFSCREEN: egui::Pos2 = egui::pos2(-32000.0, -32000.0);
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
-const ICON_SIZE: f32 = 22.0;
 const NUMBER_FIELD_WIDTH: f32 = 58.0;
 /// Strength sliders apply to the running filter once they rest this long.
 const FILTER_DEBOUNCE: Duration = Duration::from_millis(350);
-/// Key the source picker uses for the default input in `picker`.
-const DEFAULT_PICKER: &str = "@default";
-const FILTER_MIC_PICKER: &str = "@filter-mic";
+/// Fixed columns of a program row; the name takes the rest.
+const STATUS_WIDTH: f32 = 190.0;
+const CONTROLS_WIDTH: f32 = 170.0;
+const ROW_ICON: f32 = 32.0;
+const SUCCESS: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x97);
+const WARNING: Color32 = Color32::from_rgb(0xFF, 0xB4, 0x54);
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum View {
@@ -92,8 +92,6 @@ pub struct App {
     icons: IconCache,
     logo: Option<egui::TextureHandle>,
     editing: Option<(String, String)>,
-    /// Which source list is unfolded: a program key or one of the pickers.
-    picker: Option<String>,
 
     /// The shortcut being recorded, if any.
     recording: Option<Action>,
@@ -144,7 +142,6 @@ impl App {
                     .load_texture("tacet-logo", image, egui::TextureOptions::LINEAR)
             }),
             editing: None,
-            picker: None,
             recording: None,
             shortcut_problems: HashMap::new(),
             held: None,
@@ -331,7 +328,6 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         self.visible = false;
         self.recording = None;
-        self.picker = None;
         // The meter keeps the filter running; nobody looks at it now.
         self.parts.audio.send(Command::Meter(false));
         self.peak = 0.0;
@@ -394,23 +390,26 @@ impl App {
             match event {
                 Event::Snapshot(snapshot) => {
                     self.notice = None;
-                    let live: Vec<String> = snapshot
-                        .recorders
-                        .iter()
-                        .filter_map(|recorder| recorder.icon.clone())
-                        .collect();
-                    self.icons.retain(&live);
-                    // Programs that were already recording when Tacet started
-                    // never send `Started`; remember them quietly.
-                    let mut learned = false;
+                    // Keep names and icons of running programs in the history,
+                    // and give programs that already recorded when Tacet
+                    // started a time.
+                    let mut changed = false;
                     for recorder in &snapshot.recorders {
-                        if !self.config.apps.contains_key(&recorder.key) {
-                            self.config
-                                .seen(&recorder.key, &recorder.label, config::now());
-                            learned = true;
+                        changed |= self.config.describe(
+                            &recorder.key,
+                            &recorder.label,
+                            recorder.icon.as_deref(),
+                            &recorder.detail,
+                        );
+                        if recorder.active
+                            && let Some(entry) = self.config.apps.get_mut(&recorder.key)
+                            && entry.last_used == 0
+                        {
+                            entry.last_used = config::now();
+                            changed = true;
                         }
                     }
-                    if learned {
+                    if changed {
                         self.save();
                     }
                     self.snapshot = snapshot;
@@ -809,8 +808,11 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Long lines are hard to read on a wide window.
-                        ui.set_max_width(ui.available_width().min(720.0));
+                        // Long lines are hard to read on a wide window; the
+                        // program table uses the full width.
+                        if self.view != View::Apps {
+                            ui.set_max_width(ui.available_width().min(720.0));
+                        }
                         match self.view {
                             View::Apps => self.apps_view(ui),
                             View::Filter => self.filter_view(ui),
@@ -860,7 +862,6 @@ impl App {
             if nav_item(ui, icon, label, self.view == view, dot, &palette).clicked() {
                 self.view = view;
                 self.recording = None;
-                self.picker = None;
             }
             ui.add_space(2.0);
         }
@@ -922,80 +923,381 @@ impl App {
 
     // --- Programs -------------------------------------------------------------
 
-    fn apps_view(&mut self, ui: &mut egui::Ui) {
-        self.mic_card(ui);
-        ui.add_space(8.0);
-
-        let recorders = self.snapshot.recorders.clone();
-        self.section(ui, format!("Recording now ({})", recorders.len()));
-        if recorders.is_empty() {
-            self.hint(ui, "No program is using the microphone.");
-        }
-        for recorder in &recorders {
-            self.recorder_row(ui, recorder);
-        }
-
-        ui.add_space(8.0);
-        let live: Vec<&str> = recorders.iter().map(|r| r.key.as_str()).collect();
-        let mut known: Vec<(String, config::AppEntry)> = self
-            .config
-            .apps
+    /// Every program to list: recording ones from the engine, the rest from
+    /// the history, active first.
+    fn program_rows(&self) -> Vec<ProgramRow> {
+        let mut rows: Vec<ProgramRow> = self
+            .snapshot
+            .recorders
             .iter()
-            .filter(|(key, _)| !live.contains(&key.as_str()))
-            .map(|(key, entry)| (key.clone(), entry.clone()))
+            .map(|recorder| {
+                let entry = self.config.apps.get(&recorder.key);
+                ProgramRow {
+                    key: recorder.key.clone(),
+                    label: recorder.label.clone(),
+                    icon: recorder.icon.clone(),
+                    detail: recorder.detail.clone(),
+                    state: if recorder.muted {
+                        RowState::Muted
+                    } else if recorder.active {
+                        RowState::Recording
+                    } else {
+                        RowState::Open
+                    },
+                    source: Some(recorder.source.clone()),
+                    route: entry.and_then(|e| e.source.clone()),
+                    access: entry.map(|e| e.access).unwrap_or_default(),
+                    last_used: entry.map(|e| e.last_used).unwrap_or(0),
+                    pid: recorder.pid,
+                    streams: recorder.streams,
+                }
+            })
             .collect();
-        known.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.last_used));
-        self.section(ui, format!("Seen before ({})", known.len()));
-        if known.is_empty() {
-            self.hint(
-                ui,
-                "Programs appear here after they used the microphone once.",
-            );
-        }
-        let mut remove = None;
-        for (key, entry) in known {
-            let palette = self.palette;
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                let blocked = entry.access == Access::Block;
-                let name = if entry.label.is_empty() {
+        for (key, entry) in &self.config.apps {
+            if rows.iter().any(|row| &row.key == key) {
+                continue;
+            }
+            rows.push(ProgramRow {
+                key: key.clone(),
+                label: if entry.label.is_empty() {
                     key.clone()
                 } else {
                     entry.label.clone()
-                };
-                ui.label(RichText::new(name).size(14.0).color(if blocked {
-                    palette.danger
-                } else {
-                    palette.text
-                }))
-                .on_hover_text(&key);
-                ui.label(
-                    RichText::new(ago(entry.last_used))
-                        .size(12.0)
-                        .color(palette.text_dim),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, Icon::Trash, "Forget", false, &palette).clicked() {
-                        remove = Some(key.clone());
-                    }
-                    let tip = if blocked { "Allow" } else { "Block" };
-                    if block_button(ui, blocked, tip, &palette).clicked() {
-                        self.set_access(
-                            &key,
-                            if blocked {
-                                Access::Allow
-                            } else {
-                                Access::Block
-                            },
-                        );
-                    }
-                });
+                },
+                icon: entry.icon.clone(),
+                detail: entry.detail.clone(),
+                state: RowState::Closed,
+                source: None,
+                route: entry.source.clone(),
+                access: entry.access,
+                last_used: entry.last_used,
+                pid: 0,
+                streams: 0,
             });
         }
-        if let Some(key) = remove {
-            self.config.apps.remove(&key);
-            self.save();
-            self.send_rules();
+        rows.sort_by(|a, b| {
+            a.state
+                .rank()
+                .cmp(&b.state.rank())
+                .then(b.last_used.cmp(&a.last_used))
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+        });
+        rows
+    }
+
+    fn apps_view(&mut self, ui: &mut egui::Ui) {
+        let palette = self.palette;
+        self.mic_card(ui);
+        ui.add_space(16.0);
+
+        let rows = self.program_rows();
+        if rows.is_empty() {
+            self.hint(
+                ui,
+                "No program has used the microphone yet. Programs appear here as soon \
+                 as they open it.",
+            );
+            return;
+        }
+
+        let mut action = None;
+        for row in &rows {
+            if let Some(chosen) = self.program_row(ui, row) {
+                action = Some((row.key.clone(), row.label.clone(), chosen));
+            }
+        }
+        if let Some((key, label, chosen)) = action {
+            self.apply_row_action(&key, &label, chosen);
+        }
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("More options per program: the … button or a right-click.")
+                    .size(12.5)
+                    .color(palette.text_dim),
+            );
+            let history = rows
+                .iter()
+                .filter(|r| {
+                    r.state == RowState::Closed && r.access == Access::Allow && r.route.is_none()
+                })
+                .count();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if history > 0
+                    && chip_button(ui, "Clear history", false, &palette)
+                        .on_hover_text(
+                            "Forget programs that are not running and have no rule. \
+                             They come back when they use the microphone again.",
+                        )
+                        .clicked()
+                {
+                    let keep: Vec<String> = self
+                        .snapshot
+                        .recorders
+                        .iter()
+                        .map(|r| r.key.clone())
+                        .collect();
+                    self.config.clear_history(&keep);
+                    self.save();
+                    self.set_status(format!("{history} programs forgotten"));
+                }
+            });
+        });
+    }
+
+    /// One program: icon, name, state, and a switch for its access. The
+    /// rest (mute now, microphone, forget) is in the … menu and on a
+    /// right-click.
+    fn program_row(&mut self, ui: &mut egui::Ui, row: &ProgramRow) -> Option<RowAction> {
+        let palette = self.palette;
+        let ctx = ui.ctx().clone();
+        let texture = row
+            .icon
+            .clone()
+            .and_then(|name| self.icons.get(&ctx, &name).cloned());
+        let blocked = row.access == Access::Block;
+        let running = row.state != RowState::Closed;
+        let mut action = None;
+
+        let (status, colour) = if blocked {
+            ("Blocked".to_string(), palette.danger)
+        } else {
+            match row.state {
+                RowState::Recording => ("Recording".to_string(), SUCCESS),
+                RowState::Open => ("Microphone open, idle".to_string(), palette.text_dim),
+                RowState::Muted => ("Muted".to_string(), WARNING),
+                RowState::Closed => (
+                    match ago(row.last_used).as_str() {
+                        "" => "Not running".to_string(),
+                        when => format!("Used {when}"),
+                    },
+                    palette.text_dim,
+                ),
+            }
+        };
+
+        let inner = egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // Icon, or the first letter on a tile.
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(ROW_ICON), Sense::hover());
+                    match &texture {
+                        Some(texture) => {
+                            egui::Image::new(texture).paint_at(ui, rect);
+                        }
+                        None => {
+                            ui.painter().rect_filled(rect, 8.0, palette.surface_hover);
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                initial(&row.label),
+                                FontId::proportional(16.0),
+                                palette.text,
+                            );
+                        }
+                    }
+                    ui.add_space(6.0);
+
+                    let spacing = ui.spacing().item_spacing.x;
+                    let name_width =
+                        (ui.available_width() - STATUS_WIDTH - CONTROLS_WIDTH - 2.0 * spacing)
+                            .max(80.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(name_width, ROW_ICON),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(name_width);
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            if row.detail.is_empty() {
+                                // One line: centre it on the icon.
+                                ui.add_space(6.0);
+                            }
+                            let name_colour = if running {
+                                palette.text
+                            } else {
+                                palette.text.gamma_multiply(0.8)
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&row.label).size(15.0).color(name_colour),
+                                )
+                                .truncate(),
+                            );
+                            if !row.detail.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&row.detail)
+                                            .size(12.0)
+                                            .color(palette.text_dim),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        },
+                    );
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(STATUS_WIDTH, ROW_ICON),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(STATUS_WIDTH);
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            if running || blocked {
+                                ui.painter().circle_filled(dot.center(), 4.0, colour);
+                            }
+                            ui.add(
+                                egui::Label::new(RichText::new(&status).size(13.5).color(colour))
+                                    .truncate(),
+                            );
+                        },
+                    );
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(CONTROLS_WIDTH, ROW_ICON),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.set_width(CONTROLS_WIDTH);
+                            let more = icon_button(ui, Icon::More, "More options", false, &palette);
+                            egui::Popup::menu(&more).show(|ui| {
+                                if let Some(chosen) = self.row_menu(ui, row) {
+                                    action = Some(chosen);
+                                }
+                            });
+                            ui.add_space(6.0);
+                            let tip = if blocked {
+                                "Allow this program to hear the microphone"
+                            } else {
+                                "Block: the program only receives silence"
+                            };
+                            if switch(ui, !blocked, &palette).on_hover_text(tip).clicked() {
+                                action = Some(RowAction::SetBlocked(!blocked));
+                            }
+                            ui.label(
+                                RichText::new(if blocked { "Blocked" } else { "Allowed" })
+                                    .size(13.0)
+                                    .color(if blocked {
+                                        palette.danger
+                                    } else {
+                                        palette.text_dim
+                                    }),
+                            );
+                        },
+                    );
+                });
+            });
+
+        let rect = inner.response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom(),
+            egui::Stroke::new(1.0, palette.border),
+        );
+        inner.response.interact(Sense::click()).context_menu(|ui| {
+            if let Some(chosen) = self.row_menu(ui, row) {
+                action = Some(chosen);
+            }
+        });
+        action
+    }
+
+    /// Contents of a program's menu.
+    fn row_menu(&self, ui: &mut egui::Ui, row: &ProgramRow) -> Option<RowAction> {
+        let mut action = None;
+        let running = row.state != RowState::Closed;
+        let blocked = row.access == Access::Block;
+        ui.set_min_width(240.0);
+        ui.label(RichText::new(&row.label).strong());
+        let mut facts = Vec::new();
+        if !row.detail.is_empty() {
+            facts.push(row.detail.clone());
+        }
+        if row.pid != 0 {
+            facts.push(format!("PID {}", row.pid));
+        }
+        if row.streams > 1 {
+            facts.push(format!("{} streams", row.streams));
+        }
+        if !facts.is_empty() {
+            ui.label(RichText::new(facts.join(" · ")).size(12.0).weak());
+        }
+        if running && let Some(source) = &row.source {
+            ui.label(
+                RichText::new(format!("Records from {}", self.source_label(source)))
+                    .size(12.0)
+                    .weak(),
+            );
+        }
+        ui.separator();
+
+        if running && !blocked {
+            let muted = row.state == RowState::Muted;
+            if ui
+                .button(if muted { "Unmute now" } else { "Mute now" })
+                .on_hover_text("Until the program closes the microphone")
+                .clicked()
+            {
+                action = Some(RowAction::Mute(!muted));
+                ui.close();
+            }
+            ui.separator();
+        }
+
+        ui.label(
+            RichText::new("Microphone for this program")
+                .size(12.0)
+                .weak(),
+        );
+        if ui
+            .selectable_label(row.route.is_none(), "Default input")
+            .clicked()
+        {
+            action = Some(RowAction::Route(None));
+            ui.close();
+        }
+        for source in audio::selectable_sources(&self.snapshot) {
+            let label = self.source_label(&source.name);
+            if ui
+                .selectable_label(row.route.as_deref() == Some(&source.name), label)
+                .clicked()
+            {
+                action = Some(RowAction::Route(Some(source.name.clone())));
+                ui.close();
+            }
+        }
+
+        if !running {
+            ui.separator();
+            if ui.button("Forget this program").clicked() {
+                action = Some(RowAction::Forget);
+                ui.close();
+            }
+        }
+        action
+    }
+
+    fn apply_row_action(&mut self, key: &str, label: &str, action: RowAction) {
+        match action {
+            RowAction::SetBlocked(block) => {
+                self.set_access(key, if block { Access::Block } else { Access::Allow });
+                if let Some(entry) = self.config.apps.get_mut(key)
+                    && entry.label.is_empty()
+                {
+                    entry.label = label.to_string();
+                }
+            }
+            RowAction::Mute(muted) => self.parts.audio.send(Command::SetAppMuted {
+                key: key.to_string(),
+                muted,
+            }),
+            RowAction::Route(route) => self.set_route(key, route),
+            RowAction::Forget => {
+                self.config.apps.remove(key);
+                self.save();
+                self.send_rules();
+            }
         }
     }
 
@@ -1009,11 +1311,12 @@ impl App {
         } else {
             self.source_label(&default)
         };
+        let mut chosen = None;
 
         egui::Frame::NONE
             .fill(palette.surface)
             .corner_radius(theme::ROW_CORNER)
-            .inner_margin(egui::Margin::same(10))
+            .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if big_mic_button(ui, muted, &palette)
@@ -1022,7 +1325,7 @@ impl App {
                     {
                         self.set_mic_muted(!muted);
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.vertical(|ui| {
                         let title = if muted {
                             if ptt {
@@ -1035,45 +1338,48 @@ impl App {
                         } else {
                             "Microphone on"
                         };
-                        ui.label(RichText::new(title).size(16.0).strong().color(if muted {
+                        ui.label(RichText::new(title).size(17.0).strong().color(if muted {
                             palette.danger
                         } else {
                             palette.text
                         }));
-                        let picker_open = self.picker.as_deref() == Some(DEFAULT_PICKER);
-                        let response =
-                            dropdown(ui, &default_label, 12.5, palette.text_dim, picker_open)
-                                .on_hover_text("Default input");
-                        if response.clicked() {
-                            self.picker = if picker_open {
-                                None
+                        let hint = self.shortcut_hint();
+                        ui.label(
+                            RichText::new(if hint.is_empty() {
+                                "Click the microphone to mute every input".to_string()
                             } else {
-                                Some(DEFAULT_PICKER.into())
-                            };
-                        }
+                                hint
+                            })
+                            .size(12.5)
+                            .color(palette.text_dim),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("default-input")
+                            .width(260.0)
+                            .selected_text(default_label)
+                            .show_ui(ui, |ui| {
+                                for source in audio::selectable_sources(&self.snapshot) {
+                                    let label = self.source_label(&source.name);
+                                    if ui.selectable_label(source.name == default, label).clicked()
+                                    {
+                                        chosen = Some(source.name.clone());
+                                    }
+                                }
+                            });
+                        ui.label(
+                            RichText::new("Default input")
+                                .size(13.0)
+                                .color(palette.text_dim),
+                        );
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 level_meter(ui, if muted { 0.0 } else { self.peak }, &palette);
-                let hint = self.shortcut_hint();
-                if !hint.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(hint).size(12.0).color(palette.text_dim));
-                }
             });
 
-        if self.picker.as_deref() == Some(DEFAULT_PICKER) {
-            let mut chosen = None;
-            for source in audio::selectable_sources(&self.snapshot) {
-                let label = self.source_label(&source.name);
-                if list_option(ui, &label, source.name == default, &palette).clicked() {
-                    chosen = Some(source.name.clone());
-                }
-            }
-            if let Some(name) = chosen {
-                self.picker = None;
-                self.parts.audio.send(Command::SetDefaultSource(name));
-            }
+        if let Some(name) = chosen {
+            self.parts.audio.send(Command::SetDefaultSource(name));
         }
     }
 
@@ -1093,160 +1399,6 @@ impl App {
             parts.push(format!("{} toggles mute", shortcuts.toggle_mute));
         }
         parts.join(" · ")
-    }
-
-    fn recorder_row(&mut self, ui: &mut egui::Ui, recorder: &audio::Recorder) {
-        let palette = self.palette;
-        let ctx = ui.ctx().clone();
-        let texture = recorder
-            .icon
-            .clone()
-            .and_then(|name| self.icons.get(&ctx, &name).cloned());
-        let blocked = self.config.access(&recorder.key) == Access::Block;
-        let route = self
-            .config
-            .apps
-            .get(&recorder.key)
-            .and_then(|entry| entry.source.clone());
-        let source_label = self.source_label(&recorder.source);
-
-        let response = egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(6, 5))
-            .corner_radius(theme::ROW_CORNER)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(texture) = &texture {
-                        let tint = if recorder.muted {
-                            Color32::from_gray(120)
-                        } else {
-                            Color32::WHITE
-                        };
-                        ui.add(
-                            egui::Image::new(texture)
-                                .fit_to_exact_size(Vec2::splat(ICON_SIZE))
-                                .tint(tint),
-                        );
-                    } else {
-                        // Same footprint as a program icon, so names line up.
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(ICON_SIZE), Sense::hover());
-                        icons::draw(
-                            ui.painter(),
-                            rect.expand(3.0),
-                            Icon::Mic,
-                            palette.text_dim,
-                            palette.background,
-                        );
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&recorder.label).size(14.5).color(if blocked {
-                            palette.danger
-                        } else if recorder.muted {
-                            palette.text_dim
-                        } else {
-                            palette.text
-                        }))
-                        .on_hover_text(format!(
-                            "{} · PID {} · {} stream(s)",
-                            recorder.key, recorder.pid, recorder.streams
-                        ));
-                        let state = if blocked {
-                            "Blocked · hears silence".to_string()
-                        } else if recorder.muted {
-                            "Muted".to_string()
-                        } else {
-                            "Listening".to_string()
-                        };
-                        let pinned = if route.is_some() { " (fixed)" } else { "" };
-                        let line = format!("{state} · {source_label}{pinned}");
-                        let colour = if blocked {
-                            palette.danger.gamma_multiply(0.8)
-                        } else {
-                            palette.text_dim
-                        };
-                        let open = self.picker.as_deref() == Some(recorder.key.as_str());
-                        let link = dropdown(ui, &line, 12.0, colour, open)
-                            .on_hover_text("Choose the input this program records from");
-                        if link.clicked() {
-                            self.picker = if self.picker.as_deref() == Some(&recorder.key) {
-                                None
-                            } else {
-                                Some(recorder.key.clone())
-                            };
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let tip = if blocked {
-                            "Allow this program again"
-                        } else {
-                            "Block: always mute this program"
-                        };
-                        if block_button(ui, blocked, tip, &palette).clicked() {
-                            self.set_access(
-                                &recorder.key,
-                                if blocked {
-                                    Access::Allow
-                                } else {
-                                    Access::Block
-                                },
-                            );
-                        }
-                        if !blocked {
-                            let icon = if recorder.muted {
-                                Icon::MicMuted
-                            } else {
-                                Icon::Mic
-                            };
-                            let tip = if recorder.muted {
-                                "Unmute for this program"
-                            } else {
-                                "Mute for this program (until it restarts)"
-                            };
-                            if icon_button(ui, icon, tip, recorder.muted, &palette).clicked() {
-                                self.parts.audio.send(Command::SetAppMuted {
-                                    key: recorder.key.clone(),
-                                    muted: !recorder.muted,
-                                });
-                            }
-                        }
-                    });
-                });
-            })
-            .response;
-        if response.interact(Sense::hover()).hovered() {
-            ui.painter().rect_filled(
-                response.rect,
-                theme::ROW_CORNER,
-                palette.surface.gamma_multiply(0.6),
-            );
-        }
-
-        if self.picker.as_deref() == Some(&recorder.key) {
-            let mut chosen: Option<Option<String>> = None;
-            egui::Frame::NONE
-                .inner_margin(egui::Margin {
-                    left: 30,
-                    right: 0,
-                    top: 0,
-                    bottom: 4,
-                })
-                .show(ui, |ui| {
-                    if list_option(ui, "System default", route.is_none(), &palette).clicked() {
-                        chosen = Some(None);
-                    }
-                    for source in audio::selectable_sources(&self.snapshot) {
-                        let label = self.source_label(&source.name);
-                        let current = route.as_deref() == Some(source.name.as_str());
-                        if list_option(ui, &label, current, &palette).clicked() {
-                            chosen = Some(Some(source.name.clone()));
-                        }
-                    }
-                });
-            if let Some(choice) = chosen {
-                self.picker = None;
-                self.set_route(&recorder.key, choice);
-            }
-        }
     }
 
     // --- Filter ---------------------------------------------------------------
@@ -1326,39 +1478,34 @@ impl App {
                 .color(palette.text_dim),
         );
         let microphone = self.filter_microphone().unwrap_or_default();
-        let open = self.picker.as_deref() == Some(FILTER_MIC_PICKER);
         let label = if microphone.is_empty() {
             "None".to_string()
         } else {
             self.source_label(&microphone)
         };
-        ui.add_space(2.0);
-        if dropdown(ui, &label, 14.0, palette.text, open).clicked() {
-            self.picker = if open {
-                None
-            } else {
-                Some(FILTER_MIC_PICKER.into())
-            };
-        }
-        if open {
-            let mut chosen = None;
-            for source in self.hardware_sources() {
-                let current = source.name == microphone;
-                if list_option(ui, &source.description, current, &palette).clicked() {
-                    chosen = Some(source.name.clone());
-                }
-            }
-            if let Some(name) = chosen {
-                self.picker = None;
-                if name != self.config.filter.microphone {
-                    self.config.filter.microphone = name;
-                    self.save();
-                    if filter::is_installed() {
-                        self.reinstall_filter();
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("filter-microphone")
+            .width(320.0)
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                for source in self.hardware_sources() {
+                    if ui
+                        .selectable_label(source.name == microphone, &source.description)
+                        .clicked()
+                    {
+                        chosen = Some(source.name.clone());
                     }
-                    self.send_rules();
                 }
+            });
+        if let Some(name) = chosen
+            && name != self.config.filter.microphone
+        {
+            self.config.filter.microphone = name;
+            self.save();
+            if filter::is_installed() {
+                self.reinstall_filter();
             }
+            self.send_rules();
         }
 
         ui.add_space(8.0);
@@ -1738,6 +1885,61 @@ impl App {
     }
 }
 
+/// What the user did with a program row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowAction {
+    SetBlocked(bool),
+    Mute(bool),
+    Route(Option<String>),
+    Forget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowState {
+    Recording,
+    /// Holds the microphone, paused.
+    Open,
+    Muted,
+    /// Not running; known from the history.
+    Closed,
+}
+
+impl RowState {
+    fn rank(self) -> u8 {
+        match self {
+            RowState::Recording => 0,
+            RowState::Muted => 1,
+            RowState::Open => 2,
+            RowState::Closed => 3,
+        }
+    }
+}
+
+struct ProgramRow {
+    key: String,
+    label: String,
+    icon: Option<String>,
+    detail: String,
+    state: RowState,
+    /// Input it records from now, if running.
+    source: Option<String>,
+    /// Input it is pinned to.
+    route: Option<String>,
+    access: Access,
+    last_used: u64,
+    pid: u32,
+    streams: usize,
+}
+
+/// First letter, for programs without an icon.
+fn initial(label: &str) -> String {
+    label
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".into())
+}
+
 fn view_of(tab: Tab) -> View {
     match tab {
         Tab::Programs => View::Apps,
@@ -1792,21 +1994,6 @@ fn big_mic_button(ui: &mut egui::Ui, muted: bool, palette: &Palette) -> egui::Re
         );
     }
     response
-}
-
-fn block_button(ui: &mut egui::Ui, blocked: bool, tip: &str, palette: &Palette) -> egui::Response {
-    // Red when active, so a blocked program stands out in the list.
-    let red = Palette {
-        accent: palette.danger,
-        ..*palette
-    };
-    icon_button(
-        ui,
-        Icon::Block,
-        tip,
-        blocked,
-        if blocked { &red } else { palette },
-    )
 }
 
 /// Horizontal bar of the input level, with a scale suited to speech.

@@ -21,6 +21,10 @@ pub enum Access {
 #[serde(default)]
 pub struct AppEntry {
     pub label: String,
+    /// Icon theme name or file path, so the history shows it too.
+    pub icon: Option<String>,
+    /// Executable or kind, shown under the name.
+    pub detail: String,
     pub access: Access,
     /// Input this program records from. `None` follows the system default.
     pub source: Option<String>,
@@ -137,11 +141,13 @@ impl Default for Settings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
+    /// Format of this file; older files are tidied up once on load.
+    pub version: u32,
     pub settings: Settings,
     pub shortcuts: Shortcuts,
     pub level: LevelLock,
     pub filter: NoiseFilter,
-    /// Keyed by program (see `audio::stream_key`).
+    /// Keyed by program (see `identity::Resolver`).
     pub apps: BTreeMap<String, AppEntry>,
 }
 
@@ -165,15 +171,53 @@ impl Config {
             .collect()
     }
 
-    /// Record that `key` started recording. Returns whether it is new.
+    /// Record that `key` started recording. Returns whether it never
+    /// recorded before (it may have held the microphone open, paused).
     pub fn seen(&mut self, key: &str, label: &str, now: u64) -> bool {
-        let new = !self.apps.contains_key(key);
+        let new = self.apps.get(key).is_none_or(|app| app.last_used == 0);
         let entry = self.apps.entry(key.to_string()).or_default();
         if !label.is_empty() {
             entry.label = label.to_string();
         }
         entry.last_used = now;
         new
+    }
+
+    /// Keep name, icon and detail of a known program current. Returns
+    /// whether anything changed. Unknown programs are added without a time.
+    pub fn describe(&mut self, key: &str, label: &str, icon: Option<&str>, detail: &str) -> bool {
+        let entry = self.apps.entry(key.to_string()).or_default();
+        let icon = icon.map(str::to_string);
+        if entry.label == label && entry.icon == icon && entry.detail == detail {
+            return false;
+        }
+        entry.label = label.to_string();
+        entry.icon = icon;
+        entry.detail = detail.to_string();
+        true
+    }
+
+    /// Forget programs that only have history, no rule.
+    pub fn clear_history(&mut self, keep: &[String]) {
+        self.apps.retain(|key, app| {
+            app.access == Access::Block || app.source.is_some() || keep.contains(key)
+        });
+    }
+
+    /// Bring an older file up to date. Returns whether it changed.
+    ///
+    /// Version 0 named programs after their executable and recorded every
+    /// screen-share loopback (`venmic-loopback-capture-…`) as a program of
+    /// its own. Programs are now named like in a task manager, so the old
+    /// history entries without a rule are dropped; they come back with
+    /// their proper name the next time they record.
+    pub fn migrate(&mut self) -> bool {
+        if self.version >= CURRENT_VERSION {
+            return false;
+        }
+        self.clear_history(&[]);
+        self.version = CURRENT_VERSION;
+        true
     }
 
     pub fn load(path: &Path) -> Self {
@@ -209,6 +253,8 @@ impl Config {
         std::fs::rename(&temporary, path)
     }
 }
+
+pub const CURRENT_VERSION: u32 = 1;
 
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -262,6 +308,27 @@ mod tests {
         );
         assert_eq!(config.access("zoom"), Access::Block);
         assert_eq!(config.access("unknown"), Access::Allow);
+    }
+
+    #[test]
+    fn old_history_is_dropped_but_rules_stay() {
+        let mut config = Config::default();
+        config.seen("venmic-loopback-capture-186-114", "Venmic", 1);
+        config.seen("zoom", "Zoom", 1);
+        config.apps.get_mut("zoom").unwrap().access = Access::Block;
+        config.seen("discord", "Discord", 1);
+        config.apps.get_mut("discord").unwrap().source = Some("raw".into());
+        assert!(config.migrate());
+        assert_eq!(config.apps.keys().collect::<Vec<_>>(), ["discord", "zoom"]);
+        assert!(!config.migrate());
+    }
+
+    #[test]
+    fn describing_updates_only_on_change() {
+        let mut config = Config::default();
+        assert!(config.describe("steam:4000", "Garry's Mod", Some("/i.jpg"), "Steam game"));
+        assert!(!config.describe("steam:4000", "Garry's Mod", Some("/i.jpg"), "Steam game"));
+        assert_eq!(config.apps["steam:4000"].last_used, 0);
     }
 
     #[test]

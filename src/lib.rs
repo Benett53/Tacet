@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod config;
 pub mod filter;
 pub mod hotkeys;
+pub mod identity;
 pub mod instance;
 pub mod notify;
 pub mod pngutil;

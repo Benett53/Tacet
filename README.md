@@ -12,9 +12,9 @@ Closing the window keeps Tacet running in the tray, so blocking, shortcuts and t
 
 | | |
 |---|---|
-| Recording programs | Live list with source and state; programs seen before with last use |
+| Programs | One list with icon and name as in a task manager (desktop entries, Steam games), state and last use; programs that only hold the microphone open are marked as idle |
 | Block | A blocked program is muted the moment it opens a stream and only receives silence; optional notification |
-| Per-program input | Pin a program to the filtered or the raw microphone |
+| Per-program input | Pin a program to the filtered or the raw microphone (… menu of a program) |
 | Mute | Mutes every input; tray icon, middle click, shortcut or `tacet --toggle-mute` |
 | Push-to-talk / push-to-mute | Global shortcuts with press and release (KDE Plasma) |
 | Noise filter | DeepFilterNet or RNNoise through PipeWire's filter-chain; strength changes apply live |

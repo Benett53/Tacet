@@ -135,6 +135,9 @@ fn main() -> eframe::Result<()> {
 
     let config_path = config::config_path();
     let mut loaded = Config::load(&config_path);
+    if loaded.migrate() {
+        let _ = loaded.save(&config_path);
+    }
     autostart::repair();
     loaded.settings.start_at_login = autostart::is_enabled();
 

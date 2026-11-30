@@ -1,6 +1,6 @@
 [package]
 name = "tacet"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Microphone gate for Linux: see and block which programs record, mute hotkeys, push-to-talk and noise suppression"
 license = "MIT"
@@ -15,6 +15,7 @@ ksni = { version = "0.3", default-features = false, features = ["blocking", "asy
 libpulse-binding = "2.30"
 minisign-verify = "0.3.0"
 png = "0.17"
+jpeg-decoder = { version = "0.3", default-features = false }
 raw-window-handle = "0.6"
 resvg = { version = "0.45", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }

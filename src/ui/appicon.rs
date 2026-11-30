@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
 
+use crate::identity::{data_dirs, desktop_value};
 use crate::pngutil;
 
 /// Sizes tried in order: the row draws 21 px, so 32 and 48 px scale down best.
@@ -38,24 +39,38 @@ impl IconCache {
         }
         self.entries.get(name)?.as_ref()
     }
-
-    /// Drop textures for programs that are no longer playing.
-    pub fn retain(&mut self, live: &[String]) {
-        self.entries
-            .retain(|name, _| live.iter().any(|n| n == name));
-    }
 }
 
 /// Edge length SVG icons are rasterised at: twice the row size, for sharp
 /// downscaling on high-DPI screens.
-const SVG_SIZE: u32 = 48;
+const SVG_SIZE: u32 = 64;
 
 fn load_image(path: &Path) -> Option<ColorImage> {
-    if path.extension().is_some_and(|ext| ext == "svg") {
-        load_svg(path)
-    } else {
-        load_png(path)
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("svg") => load_svg(path),
+        Some("jpg" | "jpeg") => load_jpeg(path),
+        _ => load_png(path),
     }
+}
+
+/// Steam keeps its game icons as small JPEGs.
+fn load_jpeg(path: &Path) -> Option<ColorImage> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::BufReader::new(file));
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let size = [usize::from(info.width), usize::from(info.height)];
+    let rgba: Vec<u8> = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        jpeg_decoder::PixelFormat::L8 => pixels.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return None,
+    };
+    (rgba.len() == size[0] * size[1] * 4).then(|| ColorImage::from_rgba_unmultiplied(size, &rgba))
 }
 
 fn load_svg(path: &Path) -> Option<ColorImage> {
@@ -95,26 +110,6 @@ pub fn own_icon(_size: i32) -> Option<ColorImage> {
     ))
 }
 
-/// `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, plus the Flatpak export folders,
-/// which are not always listed.
-fn data_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut dirs = Vec::new();
-    match std::env::var_os("XDG_DATA_HOME") {
-        Some(dir) => dirs.push(PathBuf::from(dir)),
-        None => dirs.extend(home.as_ref().map(|h| h.join(".local/share"))),
-    }
-    let system = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    dirs.extend(system.split(':').map(PathBuf::from));
-    dirs.extend(home.map(|h| h.join(".local/share/flatpak/exports/share")));
-    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share"));
-    dirs.dedup();
-    dirs
-}
-
 fn find_icon(name: &str) -> Option<PathBuf> {
     if name.starts_with('/') {
         return Path::new(name).is_file().then(|| PathBuf::from(name));
@@ -144,6 +139,11 @@ fn icon_file(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
         .chain(dirs.iter().map(|dir| dir.join("pixmaps").join(png)))
         .chain(dirs.iter().map(|dir| hicolor(dir, "scalable", svg)))
         .chain(dirs.iter().map(|dir| dir.join("pixmaps").join(svg)))
+        // KDE's own theme carries icons for many programs hicolor lacks.
+        .chain(
+            dirs.iter()
+                .map(|dir| dir.join("icons/breeze/apps/48").join(svg)),
+        )
         .find(|path| path.is_file())
 }
 
@@ -195,37 +195,9 @@ fn desktop_icon(dirs: &[PathBuf], program: &str) -> Option<String> {
     fallback
 }
 
-/// A key from the `[Desktop Entry]` group.
-fn desktop_value(text: &str, key: &str) -> Option<String> {
-    let mut in_main = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_main = line == "[Desktop Entry]";
-            continue;
-        }
-        if in_main
-            && let Some(value) = line
-                .strip_prefix(key)
-                .and_then(|r| r.trim_start().strip_prefix('='))
-        {
-            let value = value.trim();
-            return (!value.is_empty()).then(|| value.to_string());
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn desktop_values_come_from_the_main_group() {
-        let text = "[Desktop Entry]\nName=Foo\nIcon = foo\n[Desktop Action new]\nIcon=bar\n";
-        assert_eq!(desktop_value(text, "Icon").as_deref(), Some("foo"));
-        assert_eq!(desktop_value(text, "Exec"), None);
-    }
 
     #[test]
     fn svg_icons_are_rasterised() {

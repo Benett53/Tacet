@@ -10,7 +10,7 @@ mod engine;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use engine::{AudioHandle, MAX_PERCENT, spawn, stream_key};
+pub use engine::{AudioHandle, MAX_PERCENT, spawn};
 
 /// An input as the sound server lists it. Monitors of outputs are left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,11 @@ pub struct Recorder {
     pub label: String,
     /// Icon name or path, resolved by the UI.
     pub icon: Option<String>,
+    /// Executable or kind ("Steam game · hl2.exe").
+    pub detail: String,
+    /// At least one stream records; otherwise the program only holds the
+    /// microphone open (paused).
+    pub active: bool,
     pub pid: u32,
     /// Source name of its first stream.
     pub source: String,
@@ -101,7 +106,7 @@ pub enum Command {
 #[derive(Debug, Clone)]
 pub enum Event {
     Snapshot(Snapshot),
-    /// A program started recording (its first stream appeared).
+    /// A program started recording (a stream of it is running, not paused).
     Started {
         key: String,
         label: String,

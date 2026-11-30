@@ -287,92 +287,21 @@ pub fn number_field(
         .map(|parsed| parsed.clamp(range.0, range.1))
 }
 
-/// One entry in an unfolded list of choices.
-pub fn list_option(ui: &mut Ui, name: &str, current: bool, palette: &Palette) -> Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
-
+/// On/off switch: accent when on, red when off.
+pub fn switch(ui: &mut Ui, on: bool, palette: &Palette) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(42.0, 24.0), Sense::click());
     if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool(response.id, on);
+        let track = if on { palette.accent } else { palette.danger };
+        let track = if response.hovered() {
+            track
+        } else {
+            track.gamma_multiply(0.85)
+        };
         let painter = ui.painter();
-
-        if current {
-            painter.rect_filled(rect, ROW_CORNER, palette.accent.gamma_multiply(0.16));
-        } else if response.hovered() {
-            painter.rect_filled(rect, ROW_CORNER, palette.surface_hover);
-        }
-
-        // A dot marks the device in use, so the list works without colour too.
-        if current {
-            painter.circle_filled(
-                pos2(rect.left() + 14.0, rect.center().y),
-                3.5,
-                palette.accent,
-            );
-        }
-
-        let text_rect = Rect::from_min_max(
-            pos2(rect.left() + 26.0, rect.top()),
-            pos2(rect.right() - 8.0, rect.bottom()),
-        );
-        let colour = if current {
-            palette.accent
-        } else {
-            palette.text
-        };
-        let galley = painter.layout(
-            name.to_string(),
-            FontId::proportional(14.0),
-            colour,
-            f32::INFINITY,
-        );
-        painter.with_clip_rect(text_rect).galley(
-            pos2(text_rect.left(), rect.center().y - galley.size().y / 2.0),
-            galley,
-            colour,
-        );
-    }
-
-    response.on_hover_text(name)
-}
-
-/// Text with a small down arrow, for something that unfolds a list. Drawn,
-/// because the bundled font has no arrow glyph. Clipped to the space left.
-pub fn dropdown(ui: &mut Ui, text: &str, size: f32, colour: Color32, open: bool) -> Response {
-    let font = FontId::proportional(size);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, colour);
-    let arrow = 14.0;
-    let width = (galley.size().x + arrow).min(ui.available_width());
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, galley.size().y.max(16.0)), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let colour = if response.hovered() {
-            colour.gamma_multiply(1.4)
-        } else {
-            colour
-        };
-        let text_rect = Rect::from_min_max(rect.min, pos2(rect.right() - arrow, rect.bottom()));
-        ui.painter().with_clip_rect(text_rect).galley(
-            pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
-            galley,
-            colour,
-        );
-        let centre = pos2(rect.right() - 6.0, rect.center().y);
-        let s = 3.5;
-        let points = if open {
-            vec![
-                pos2(centre.x - s, centre.y + s / 2.0),
-                pos2(centre.x + s, centre.y + s / 2.0),
-                pos2(centre.x, centre.y - s / 2.0),
-            ]
-        } else {
-            vec![
-                pos2(centre.x - s, centre.y - s / 2.0),
-                pos2(centre.x + s, centre.y - s / 2.0),
-                pos2(centre.x, centre.y + s / 2.0),
-            ]
-        };
-        ui.painter()
-            .add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
+        painter.rect_filled(rect, 12.0, track);
+        let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how_on);
+        painter.circle_filled(pos2(x, rect.center().y), 9.0, palette.background);
     }
     response
 }

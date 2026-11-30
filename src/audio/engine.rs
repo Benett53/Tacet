@@ -29,28 +29,11 @@ use pulse::stream::{FlagSet as StreamFlags, PeekResult, Stream};
 use pulse::volume::{ChannelVolumes, Volume};
 
 use super::{Command, Event, Recorder, Rules, Snapshot, SourceInfo};
+use crate::identity::{Resolver, StreamFacts};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 /// Highest level the UI offers; PipeWire accepts more, nobody needs it.
 pub const MAX_PERCENT: u16 = 400;
-
-/// Executables that host other programs. Their name says nothing about which
-/// program records, so the stream's application name is used instead.
-const HOST_BINARIES: &[&str] = &[
-    "electron",
-    "java",
-    "node",
-    "python",
-    "python3",
-    "mono",
-    "wine",
-    "wine64",
-    "wine-preloader",
-    "wine64-preloader",
-    "wineserver",
-    "bwrap",
-    "flatpak-spawn",
-];
 
 pub struct AudioHandle {
     pub commands: Sender<Command>,
@@ -152,9 +135,31 @@ struct Capture {
     key: String,
     label: String,
     icon: Option<String>,
+    detail: String,
     pid: u32,
     source: u32,
     muted: bool,
+    /// Opened but paused: the program holds the microphone without
+    /// recording. Games do this for voice chat.
+    corked: bool,
+}
+
+/// A recording stream as the server describes it, before it is matched to
+/// a program. Owned, so it can leave the libpulse callback.
+#[derive(Debug, Clone)]
+struct RawCapture {
+    index: u32,
+    pid: u32,
+    binary: Option<String>,
+    application: Option<String>,
+    icon: Option<String>,
+    node: Option<String>,
+    /// Client that owns the stream; native PipeWire streams carry the
+    /// process id only there.
+    client: Option<u32>,
+    source: u32,
+    muted: bool,
+    corked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -195,57 +200,6 @@ fn prop(list: &Proplist, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The key a program is remembered by: its executable name where that
-/// identifies it, otherwise the application name it reports.
-pub fn stream_key(
-    binary: Option<&str>,
-    application: Option<&str>,
-    node: Option<&str>,
-) -> Option<String> {
-    // libpulse reads the binary from `/proc/self/exe`, which ends in
-    // " (deleted)" once a package update replaced the running file.
-    let binary = binary
-        .map(|binary| binary.strip_suffix(" (deleted)").unwrap_or(binary))
-        .map(str::to_lowercase)
-        .filter(|binary| !binary.is_empty() && !HOST_BINARIES.contains(&binary.as_str()));
-    let key = binary
-        .or_else(|| application.map(str::to_lowercase))
-        .or_else(|| node.map(str::to_lowercase))?;
-    let key = key
-        .strip_suffix("-bin")
-        .or_else(|| key.strip_suffix(".bin"))
-        .unwrap_or(&key)
-        .to_string();
-    (!key.is_empty()).then_some(key)
-}
-
-/// `vesktop` → `Vesktop`, `obs-studio` → `Obs Studio`.
-fn friendly_label(name: &str) -> String {
-    let stem = name.replace(['_', '-'], " ");
-    let mut label = String::with_capacity(stem.len());
-    let mut capitalize = true;
-    for ch in stem.chars() {
-        if ch == ' ' {
-            capitalize = true;
-            label.push(ch);
-        } else if capitalize {
-            label.extend(ch.to_uppercase());
-            capitalize = false;
-        } else {
-            label.push(ch);
-        }
-    }
-    label
-}
-
-fn stream_label(application: Option<&str>, key: &str) -> String {
-    match application.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) if name.chars().any(char::is_uppercase) => name.to_string(),
-        Some(name) => friendly_label(name),
-        None => friendly_label(key),
-    }
-}
-
 /// Streams that are not a program listening to the microphone: Tacet's own
 /// meter, the sound server's own modules (filter chains, loopbacks, echo
 /// cancellation) and level meters of mixers.
@@ -259,12 +213,16 @@ fn is_internal(props: &Proplist, pid: u32) -> bool {
     if prop(props, "node.passive").as_deref() == Some("true") {
         return true;
     }
+    // Recorders of program output (screen-share audio, visualisers).
+    if prop(props, "stream.capture.sink").as_deref() == Some("true") {
+        return true;
+    }
     // Peak-detect streams of pavucontrol, plasma-pa and the like.
     prop(props, "stream.monitor").as_deref() == Some("true")
         || prop(props, "media.name").as_deref() == Some("Peak detect")
 }
 
-fn stream_from(info: &SourceOutputInfo) -> Option<Capture> {
+fn stream_from(info: &SourceOutputInfo) -> Option<RawCapture> {
     let props = &info.proplist;
     let pid: u32 = prop(props, "application.process.id")
         .and_then(|pid| pid.parse().ok())
@@ -272,22 +230,17 @@ fn stream_from(info: &SourceOutputInfo) -> Option<Capture> {
     if is_internal(props, pid) {
         return None;
     }
-    let application = prop(props, "application.name");
-    let key = stream_key(
-        prop(props, "application.process.binary").as_deref(),
-        application.as_deref(),
-        prop(props, "node.name").as_deref(),
-    )?;
-    let label = stream_label(application.as_deref(), &key);
-    let icon = prop(props, "application.icon_name").or_else(|| Some(key.clone()));
-    Some(Capture {
+    Some(RawCapture {
         index: info.index,
-        key,
-        label,
-        icon,
         pid,
+        binary: prop(props, "application.process.binary"),
+        application: prop(props, "application.name"),
+        icon: prop(props, "application.icon_name"),
+        node: prop(props, "node.name"),
+        client: info.client,
         source: info.source,
         muted: info.mute,
+        corked: info.corked,
     })
 }
 
@@ -334,6 +287,9 @@ struct Engine {
     sources: HashMap<u32, Source>,
     default_source: String,
     streams: HashMap<u32, Capture>,
+    resolver: Resolver,
+    /// Programs with at least one stream that is really recording.
+    active: HashSet<String>,
 
     rules: Rules,
     /// Streams this engine already moved for a route, so a program the user
@@ -421,6 +377,8 @@ impl Engine {
             sources: HashMap::new(),
             default_source: String::new(),
             streams: HashMap::new(),
+            resolver: Resolver::new(),
+            active: HashSet::new(),
             rules: Rules::default(),
             routed: HashSet::new(),
             mic_muted_by_us: false,
@@ -457,7 +415,7 @@ impl Engine {
         items
     }
 
-    fn all_streams(&mut self) -> Vec<Capture> {
+    fn all_streams(&mut self) -> Vec<RawCapture> {
         self.collect(|context, tx| {
             context
                 .introspect()
@@ -474,7 +432,7 @@ impl Engine {
         })
     }
 
-    fn stream(&mut self, index: u32) -> Option<Capture> {
+    fn stream(&mut self, index: u32) -> Option<RawCapture> {
         self.collect(|context, tx| {
             context
                 .introspect()
@@ -482,6 +440,28 @@ impl Engine {
                     ListResult::Item(info) => {
                         if let Some(stream) = stream_from(info) {
                             let _ = tx.send(Some(stream));
+                        }
+                    }
+                    _ => {
+                        let _ = tx.send(None);
+                    }
+                });
+        })
+        .pop()
+    }
+
+    /// Process id and executable of a client.
+    fn client_process(&mut self, index: u32) -> Option<(u32, Option<String>)> {
+        self.collect(|context, tx| {
+            context
+                .introspect()
+                .get_client_info(index, move |result| match result {
+                    ListResult::Item(info) => {
+                        let pid = prop(&info.proplist, "application.process.id")
+                            .and_then(|pid| pid.parse::<u32>().ok());
+                        let binary = prop(&info.proplist, "application.process.binary");
+                        if let Some(pid) = pid {
+                            let _ = tx.send(Some((pid, binary)));
                         }
                     }
                     _ => {
@@ -550,15 +530,82 @@ impl Engine {
         self.routed.retain(|index| live.contains(index));
         self.streams = streams
             .into_iter()
-            .filter(|stream| !self.is_monitor(stream.source))
+            .filter_map(|raw| self.capture(raw))
             .map(|stream| (stream.index, stream))
             .collect();
+        // What already records at startup is not news.
+        self.active = self.active_programs();
     }
 
-    fn is_monitor(&self, index: u32) -> bool {
+    /// Whether `index` is a microphone or other input. Monitors of outputs
+    /// and streams linked straight to other programs (no source at all) are
+    /// not, so they are not listed.
+    fn is_input(&self, index: u32) -> bool {
         self.sources
             .get(&index)
-            .is_some_and(|source| source.monitor)
+            .is_some_and(|source| !source.monitor)
+    }
+
+    /// Match a raw stream to its program, if it records from an input.
+    fn capture(&mut self, mut raw: RawCapture) -> Option<Capture> {
+        if !self.is_input(raw.source) {
+            return None;
+        }
+        if raw.pid == 0
+            && let Some(client) = raw.client
+            && let Some((pid, binary)) = self.client_process(client)
+        {
+            if pid == std::process::id() {
+                return None;
+            }
+            raw.pid = pid;
+            if raw.binary.is_none() {
+                raw.binary = binary;
+            }
+        }
+        let identity = self.resolver.resolve(&StreamFacts {
+            pid: raw.pid,
+            binary: raw.binary.as_deref(),
+            application: raw.application.as_deref(),
+            icon: raw.icon.as_deref(),
+            node: raw.node.as_deref(),
+        })?;
+        Some(Capture {
+            index: raw.index,
+            key: identity.key,
+            label: identity.label,
+            icon: identity.icon,
+            detail: identity.detail,
+            pid: raw.pid,
+            source: raw.source,
+            muted: raw.muted,
+            corked: raw.corked,
+        })
+    }
+
+    fn active_programs(&self) -> HashSet<String> {
+        self.streams
+            .values()
+            .filter(|stream| !stream.corked)
+            .map(|stream| stream.key.clone())
+            .collect()
+    }
+
+    /// Report programs that started recording since the last call.
+    fn announce_started<F: Fn()>(&mut self, wake: &F) {
+        let now = self.active_programs();
+        for key in now.difference(&self.active) {
+            let Some(stream) = self.streams.values().find(|s| &s.key == key && !s.corked) else {
+                continue;
+            };
+            let _ = self.events.send(Event::Started {
+                key: key.clone(),
+                label: stream.label.clone(),
+                blocked: self.rules.blocked.contains(key),
+            });
+            wake();
+        }
+        self.active = now;
     }
 
     fn source_by_name(&self, name: &str) -> Option<&Source> {
@@ -579,12 +626,13 @@ impl Engine {
                 },
                 recv(self.notices) -> notice => {
                     if let Ok(notice) = notice {
-                        self.handle_notice(notice, wake);
+                        self.handle_notice(notice);
                         // Several notices usually come in a burst; one
                         // snapshot for all of them is enough.
                         while let Ok(notice) = self.notices.try_recv() {
-                            self.handle_notice(notice, wake);
+                            self.handle_notice(notice);
                         }
+                        self.announce_started(wake);
                         self.publish(wake);
                     }
                 },
@@ -679,40 +727,25 @@ impl Engine {
         }
     }
 
-    fn handle_notice<F: Fn()>(&mut self, notice: Notice, wake: &F) {
+    fn handle_notice(&mut self, notice: Notice) {
         use SubscribeOperation as Op;
 
         match (notice.facility, notice.operation) {
-            (Facility::SourceOutput, Op::New) => {
-                let Some(stream) = self.stream(notice.index) else {
+            (Facility::SourceOutput, Op::New | Op::Changed) => {
+                // A stream may be linked to its input only after it appears,
+                // so both cases decide afresh whether it is a recorder.
+                let Some(raw) = self.stream(notice.index) else {
                     return;
                 };
-                if self.is_monitor(stream.source) {
-                    return;
+                match self.capture(raw) {
+                    Some(stream) => {
+                        self.streams.insert(stream.index, stream);
+                        self.enforce(notice.index);
+                    }
+                    None => {
+                        self.streams.remove(&notice.index);
+                    }
                 }
-                let first = !self.streams.values().any(|other| other.key == stream.key);
-                let (key, label) = (stream.key.clone(), stream.label.clone());
-                self.streams.insert(stream.index, stream);
-                let blocked = self.enforce(notice.index);
-                if first {
-                    let _ = self.events.send(Event::Started {
-                        key,
-                        label,
-                        blocked,
-                    });
-                    wake();
-                }
-            }
-            (Facility::SourceOutput, Op::Changed) => {
-                let Some(stream) = self.stream(notice.index) else {
-                    return;
-                };
-                if self.is_monitor(stream.source) {
-                    self.streams.remove(&notice.index);
-                    return;
-                }
-                self.streams.insert(stream.index, stream);
-                self.enforce(notice.index);
             }
             (Facility::SourceOutput, Op::Removed) => {
                 self.streams.remove(&notice.index);
@@ -1018,6 +1051,8 @@ impl Engine {
                     key: first.key.clone(),
                     label: first.label.clone(),
                     icon: first.icon.clone(),
+                    detail: first.detail.clone(),
+                    active: streams.iter().any(|stream| !stream.corked),
                     pid: first.pid,
                     source: self
                         .sources
@@ -1043,26 +1078,6 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn host_binaries_fall_back_to_the_application_name() {
-        assert_eq!(
-            stream_key(Some("electron"), Some("vesktop"), None).as_deref(),
-            Some("vesktop")
-        );
-        assert_eq!(
-            stream_key(Some("zen-bin (deleted)"), Some("Zen"), None).as_deref(),
-            Some("zen")
-        );
-        assert_eq!(stream_key(None, None, None), None);
-    }
-
-    #[test]
-    fn labels_are_readable() {
-        assert_eq!(stream_label(Some("vesktop"), "vesktop"), "Vesktop");
-        assert_eq!(stream_label(Some("OBS"), "obs"), "OBS");
-        assert_eq!(stream_label(None, "obs-studio"), "Obs Studio");
-    }
 
     #[test]
     fn volumes_round_trip_above_one_hundred() {
