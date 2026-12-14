@@ -1,6 +1,6 @@
 [package]
 name = "tacet"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Microphone gate for Linux: see and block which programs record, mute hotkeys, push-to-talk and noise suppression"
 license = "MIT"
