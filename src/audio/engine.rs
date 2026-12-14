@@ -11,6 +11,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -28,6 +29,7 @@ use pulse::sample::{Format, Spec};
 use pulse::stream::{FlagSet as StreamFlags, PeekResult, Stream};
 use pulse::volume::{ChannelVolumes, Volume};
 
+use super::ledger::{Entry, Ledger, RESTORE_PROPERTIES};
 use super::{Command, Event, Recorder, Rules, Snapshot, SourceInfo};
 use crate::identity::{Resolver, StreamFacts};
 
@@ -48,6 +50,7 @@ impl AudioHandle {
 }
 
 impl Drop for AudioHandle {
+    /// Waits until the engine has given back every mute it holds.
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
         if let Some(thread) = self.thread.take() {
@@ -58,7 +61,9 @@ impl Drop for AudioHandle {
 
 /// Start the audio thread. `wake` runs after every event so the UI repaints
 /// even when it is otherwise idle.
-pub fn spawn<F>(wake: F) -> AudioHandle
+///
+/// `ledger` is where the mutes Tacet holds are noted until they are undone.
+pub fn spawn<F>(ledger: PathBuf, wake: F) -> AudioHandle
 where
     F: Fn() + Send + 'static,
 {
@@ -73,19 +78,29 @@ where
             let mut meter = false;
             let mut mic_muted = false;
             let mut reported = false;
+            let mut have_rules = false;
+            // Mutes left behind by a run that did not end cleanly are undone
+            // once it is known which programs are blocked.
+            let mut recovered = false;
             loop {
-                match Engine::connect(event_tx.clone()) {
+                match Engine::connect(event_tx.clone(), &ledger) {
                     Ok(mut engine) => {
                         reported = false;
                         engine.rules = rules.clone();
                         engine.mic_muted_by_us = mic_muted;
+                        engine.have_rules = have_rules;
+                        engine.recovered = recovered;
                         engine.apply_rules_to_all();
+                        engine.recover();
                         engine.set_meter(meter);
                         let exit = engine.run(&command_rx, &wake);
+                        have_rules = engine.have_rules;
+                        recovered = engine.recovered;
                         rules = engine.rules.clone();
                         meter = engine.meter_wanted;
                         mic_muted = engine.mic_muted_by_us;
                         if exit == Exit::Shutdown {
+                            engine.release_all();
                             break;
                         }
                         let _ = event_tx.send(Event::Problem("Sound server disconnected".into()));
@@ -104,7 +119,10 @@ where
                 loop {
                     match command_rx.recv_timeout(Duration::from_secs(2)) {
                         Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
-                        Ok(Command::Rules(new)) => rules = new,
+                        Ok(Command::Rules(new)) => {
+                            rules = new;
+                            have_rules = true;
+                        }
                         Ok(Command::Meter(on)) => meter = on,
                         Ok(Command::SetMicMuted(on)) => mic_muted = on,
                         Ok(_) => {}
@@ -142,6 +160,9 @@ struct Capture {
     /// Opened but paused: the program holds the microphone without
     /// recording. Games do this for voice chat.
     corked: bool,
+    /// Where WirePlumber stores this stream's mute state.
+    restore: Option<(&'static str, String)>,
+    channels: u8,
 }
 
 /// A recording stream as the server describes it, before it is matched to
@@ -160,6 +181,8 @@ struct RawCapture {
     source: u32,
     muted: bool,
     corked: bool,
+    restore: Option<(&'static str, String)>,
+    channels: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +221,18 @@ fn prop(list: &Proplist, key: &str) -> Option<String> {
     list.get_str(key)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Poll `done` for up to two seconds.
+fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !done() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
 }
 
 /// Streams that are not a program listening to the microphone: Tacet's own
@@ -241,7 +276,15 @@ fn stream_from(info: &SourceOutputInfo) -> Option<RawCapture> {
         source: info.source,
         muted: info.mute,
         corked: info.corked,
+        restore: restore_key(props),
+        channels: info.sample_spec.channels,
     })
+}
+
+fn restore_key(props: &Proplist) -> Option<(&'static str, String)> {
+    RESTORE_PROPERTIES
+        .iter()
+        .find_map(|&name| props.get_str(name).map(|value| (name, value)))
 }
 
 fn source_from(info: &PaSourceInfo) -> Option<Source> {
@@ -299,6 +342,10 @@ struct Engine {
     mic_muted_by_us: bool,
     meter_wanted: bool,
     last_peak_sent: Instant,
+
+    ledger: Ledger,
+    have_rules: bool,
+    recovered: bool,
 }
 
 impl Drop for Engine {
@@ -313,7 +360,7 @@ impl Drop for Engine {
 }
 
 impl Engine {
-    fn connect(events: Sender<Event>) -> Result<Self, String> {
+    fn connect(events: Sender<Event>, ledger: &Path) -> Result<Self, String> {
         let mut mainloop = Mainloop::new().ok_or("mainloop")?;
         let mut properties = Proplist::new().ok_or("proplist")?;
         let _ = properties.set_str("application.name", "Tacet");
@@ -384,6 +431,9 @@ impl Engine {
             mic_muted_by_us: false,
             meter_wanted: false,
             last_peak_sent: Instant::now(),
+            ledger: Ledger::load(ledger),
+            have_rules: false,
+            recovered: false,
         };
         engine.reload();
         Ok(engine)
@@ -580,6 +630,8 @@ impl Engine {
             source: raw.source,
             muted: raw.muted,
             corked: raw.corked,
+            restore: raw.restore,
+            channels: raw.channels,
         })
     }
 
@@ -674,8 +726,14 @@ impl Engine {
                 // A program taken off the block list may speak again.
                 for key in unblocked {
                     self.set_app_muted(&key, false);
+                    // It may not be running any more.
+                    self.release(|entry| entry.program == key);
                 }
                 self.apply_rules_to_all();
+                if !self.have_rules {
+                    self.have_rules = true;
+                    self.recover();
+                }
                 self.publish(wake);
             }
             Command::SetAppMuted { key, muted } => {
@@ -800,6 +858,11 @@ impl Engine {
             return false;
         };
         let blocked = self.rules.blocked.contains(&stream.key);
+        if blocked {
+            // Also when it arrives muted: that is the stored state of an
+            // earlier block.
+            self.note_mute(&stream);
+        }
         if blocked && !stream.muted {
             self.mainloop.lock();
             let _ = self
@@ -884,6 +947,19 @@ impl Engine {
     fn set_app_muted(&mut self, key: &str, muted: bool) {
         // A blocked program stays muted whatever the button says.
         let muted = muted || self.rules.blocked.contains(key);
+        let streams: Vec<Capture> = self
+            .streams
+            .values()
+            .filter(|stream| stream.key == key)
+            .cloned()
+            .collect();
+        for stream in &streams {
+            if muted {
+                self.note_mute(stream);
+            } else if let Some((property, value)) = &stream.restore {
+                self.ledger.remove_key(property, value);
+            }
+        }
         let targets: Vec<u32> = self
             .streams
             .values_mut()
@@ -902,6 +978,198 @@ impl Engine {
             let _ = introspect.set_source_output_mute(index, muted, None);
         }
         self.mainloop.unlock();
+    }
+
+    // --- Giving mutes back ---------------------------------------------------
+
+    /// Note a mute before it is set, so it survives a crash.
+    fn note_mute(&mut self, stream: &Capture) {
+        if let Some((property, value)) = &stream.restore {
+            self.ledger.add(Entry {
+                program: stream.key.clone(),
+                property: (*property).to_string(),
+                value: value.clone(),
+                channels: stream.channels,
+            });
+        }
+    }
+
+    /// Undo the mutes a previous run left behind for programs that are not
+    /// blocked (any more).
+    fn recover(&mut self) {
+        if !self.have_rules || self.recovered {
+            return;
+        }
+        self.recovered = true;
+        let blocked = self.rules.blocked.clone();
+        self.release(|entry| !blocked.contains(&entry.program));
+    }
+
+    /// Before Tacet goes away: nothing it muted may stay muted.
+    fn release_all(&mut self) {
+        if !self.connected() {
+            // The notes stay; the next start takes care of them.
+            return;
+        }
+        self.release(|_| true);
+    }
+
+    fn release(&mut self, wanted: impl Fn(&Entry) -> bool) {
+        let entries: Vec<Entry> = self.ledger.entries().into_iter().filter(wanted).collect();
+        if entries.is_empty() {
+            return;
+        }
+        let live = self.all_streams();
+        for entry in entries {
+            // An earlier entry with the same key has already done it.
+            if !self.ledger.entries().contains(&entry) {
+                continue;
+            }
+            let indexes: Vec<u32> = live
+                .iter()
+                .filter(|stream| {
+                    stream.restore.as_ref().is_some_and(|(property, value)| {
+                        *property == entry.property && *value == entry.value
+                    })
+                })
+                .map(|stream| stream.index)
+                .collect();
+            let done = if !indexes.is_empty() {
+                indexes.iter().all(|&index| {
+                    if let Some(stream) = self.streams.get_mut(&index) {
+                        stream.muted = false;
+                    }
+                    self.unmute_and_confirm(index)
+                })
+            } else {
+                entry.reproducible() && self.unmute_stored(&entry)
+            };
+            if done {
+                self.ledger.remove_key(&entry.property, &entry.value);
+            }
+        }
+    }
+
+    /// Mute state of a recording stream, including Tacet's own.
+    fn stream_muted(&mut self, index: u32) -> Option<bool> {
+        self.collect(|context, tx| {
+            context
+                .introspect()
+                .get_source_output_info(index, move |result| match result {
+                    ListResult::Item(info) => {
+                        let _ = tx.send(Some(info.mute));
+                    }
+                    _ => {
+                        let _ = tx.send(None);
+                    }
+                });
+        })
+        .pop()
+    }
+
+    fn wait_for_mute(&mut self, index: u32, muted: bool, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        loop {
+            if self.stream_muted(index) == Some(muted) {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn unmute_and_confirm(&mut self, index: u32) -> bool {
+        self.mainloop.lock();
+        let _ = self
+            .context
+            .introspect()
+            .set_source_output_mute(index, false, None);
+        self.mainloop.unlock();
+        self.wait_for_mute(index, false, Duration::from_secs(1))
+    }
+
+    /// The program is not running, so its stored state is out of reach. Open
+    /// a paused stream under the same key: WirePlumber applies the stored mute
+    /// to it, and unmuting it stores the new state. Nothing is recorded.
+    fn unmute_stored(&mut self, entry: &Entry) -> bool {
+        let Some(mut properties) = Proplist::new() else {
+            return false;
+        };
+        if properties.set_str(&entry.property, &entry.value).is_err() {
+            return false;
+        }
+        // A separate connection, so Tacet's own application id and name do
+        // not become the key.
+        let Some(mut mainloop) = Mainloop::new() else {
+            return false;
+        };
+        let name = if entry.property == "application.name" {
+            entry.value.as_str()
+        } else {
+            "Tacet"
+        };
+        let Some(mut context) = Context::new_with_proplist(&mainloop, name, &properties) else {
+            return false;
+        };
+        if context
+            .connect(None, ContextFlags::NOAUTOSPAWN, None)
+            .is_err()
+            || mainloop.start().is_err()
+        {
+            return false;
+        }
+        let ready = wait_until(|| {
+            mainloop.lock();
+            let state = context.get_state();
+            mainloop.unlock();
+            state == State::Ready
+        });
+
+        let mut done = false;
+        if ready {
+            let spec = Spec {
+                format: Format::F32le,
+                channels: entry.channels.max(1),
+                rate: 48_000,
+            };
+            mainloop.lock();
+            let stream = Stream::new(&mut context, "Restore", &spec, None);
+            let mut stream = stream.and_then(|mut stream| {
+                stream
+                    .connect_record(None, None, StreamFlags::START_CORKED)
+                    .ok()
+                    .map(|()| stream)
+            });
+            mainloop.unlock();
+            if let Some(stream) = stream.as_mut() {
+                let ready = wait_until(|| {
+                    mainloop.lock();
+                    let state = stream.get_state();
+                    mainloop.unlock();
+                    state == pulse::stream::State::Ready
+                });
+                mainloop.lock();
+                let index = ready.then(|| stream.get_index()).flatten();
+                mainloop.unlock();
+                if let Some(index) = index {
+                    // Give WirePlumber time to apply what it stored.
+                    self.wait_for_mute(index, true, Duration::from_millis(500));
+                    done = self.unmute_and_confirm(index);
+                    // And time to store the new state.
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                mainloop.lock();
+                let _ = stream.disconnect();
+                mainloop.unlock();
+            }
+        }
+        mainloop.lock();
+        context.disconnect();
+        mainloop.unlock();
+        mainloop.stop();
+        done
     }
 
     fn move_app(&mut self, key: &str, target: &str) {

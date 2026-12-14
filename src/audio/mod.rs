@@ -7,6 +7,7 @@
 //! up there as well.
 
 mod engine;
+mod ledger;
 
 use std::collections::{BTreeMap, BTreeSet};
 

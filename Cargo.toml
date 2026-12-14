@@ -25,6 +25,7 @@ ureq = "3"
 winit = { version = "0.30", default-features = false, features = ["x11"] }
 x11rb = { version = "0.13", features = ["randr"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+signal-hook = "0.3"
 
 [profile.release]
 opt-level = 3

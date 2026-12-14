@@ -2,7 +2,7 @@
 
 Microphone gate for Linux desktops with PipeWire. Shows which programs record from the microphone, blocks or mutes them per program, adds global mute, push-to-talk and push-to-mute shortcuts, and runs a noise filter in front of the microphone.
 
-Closing the window keeps Tacet running in the tray, so blocking, shortcuts and the level lock stay active. This can be turned off in the settings; "Quit" in the tray menu ends it.
+Closing the window keeps Tacet running in the tray, so blocking, shortcuts and the level lock stay active. This can be turned off in the settings; "Quit" in the tray menu ends it. Quitting unmutes every program Tacet muted; blocked programs are muted again at the next start. After a crash the next start, or `tacet --release`, does the same.
 
 | Programs | Filter | Shortcuts |
 |---|---|---|
@@ -49,6 +49,7 @@ tacet --mute | --unmute | --toggle-mute
 tacet --toggle-filter
 tacet --level <0-400>
 tacet --quit
+tacet --release   # unmute programs left muted by a crash
 ```
 
 `--background` starts in the tray without opening the window (used for autostart). The control options act on the running copy.
@@ -64,6 +65,7 @@ tacet --quit
 
 ```sh
 cargo build --release
+tools/isolated-audio.sh cargo test --test release -- --ignored   # private sound server
 ```
 
 Needs Rust 1.88 or newer and the libpulse development files.

@@ -274,6 +274,12 @@ pub fn config_path() -> PathBuf {
     config_dir().join("tacet").join("config.json")
 }
 
+/// Where the audio engine notes the mutes it still has to undo; next to the
+/// configuration, so a test build never shares it.
+pub fn muted_path(config: &Path) -> PathBuf {
+    config.with_extension("muted.json")
+}
+
 pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

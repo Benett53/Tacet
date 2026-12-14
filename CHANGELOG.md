@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: programs muted by Tacet stayed muted after Tacet quit. Quitting, logging out and uninstalling now unmute them; blocked programs are muted again at the next start, and a start after a crash cleans up
+- New `--release` option: unmute programs left muted by a crash without starting Tacet
+
 ## 0.2.1
 
 - Fixed: the allow/block switch and the … button in the program list did not react to clicks

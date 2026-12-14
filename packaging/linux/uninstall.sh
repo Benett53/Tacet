@@ -12,7 +12,13 @@ esac
 
 "$PREFIX/bin/tacet" --unmute 2>/dev/null || true
 "$PREFIX/bin/tacet" --quit 2>/dev/null || true
-sleep 1
+# Quitting unmutes what Tacet muted; give it time to finish.
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    pgrep -x tacet >/dev/null 2>&1 || break
+    sleep 0.5
+done
+# Left over if Tacet crashed earlier.
+"$PREFIX/bin/tacet" --release 2>/dev/null || true
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 

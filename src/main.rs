@@ -19,6 +19,7 @@ Usage: tacet [option]
   --toggle-filter  switch the noise filter on or off
   --level <0-400>  hold the input level at this percent
   --quit           quit the running copy
+  --release        unmute programs still muted after a crash (Tacet not running)
   --version        print the version
 
 Without an option Tacet opens its window. The control options talk to the
@@ -66,6 +67,7 @@ fn command_line() -> Option<i32> {
             println!("tacet {}", env!("CARGO_PKG_VERSION"));
             return Some(0);
         }
+        "--release" => return Some(release()),
         "--quit" => "quit".to_string(),
         "--mute" => "mute".to_string(),
         "--unmute" => "unmute".to_string(),
@@ -90,6 +92,37 @@ fn command_line() -> Option<i32> {
         eprintln!("tacet: Tacet is not running");
         Some(1)
     }
+}
+
+/// Start the audio engine with no rules and stop it again: that gives back
+/// every mute noted by an earlier run.
+fn release() -> i32 {
+    let Some(_instance) = instance::acquire() else {
+        eprintln!("tacet: Tacet is running; quit it instead");
+        return 1;
+    };
+    let muted = config::muted_path(&config::config_path());
+    let audio = audio::spawn(muted, || {});
+    audio.send(audio::Command::Rules(audio::Rules::default()));
+    drop(audio);
+    0
+}
+
+/// Logging out, shutting down and Ctrl+C quit like the tray menu does, so no
+/// program is left muted.
+fn stop_cleanly_on_signals() {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGHUP, SIGINT, SIGTERM]) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("tacet-signals".into())
+        .spawn(move || {
+            for _ in signals.forever() {
+                tray::notify(tray::TrayMessage::Quit);
+            }
+        });
 }
 
 fn main() -> eframe::Result<()> {
@@ -141,6 +174,8 @@ fn main() -> eframe::Result<()> {
     autostart::repair();
     loaded.settings.start_at_login = autostart::is_enabled();
 
+    stop_cleanly_on_signals();
+
     let size = ui::window_size();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(size)
@@ -156,6 +191,7 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(icon);
     }
 
+    let muted_path = config::muted_path(&config_path);
     let options = eframe::NativeOptions {
         viewport,
         run_and_return: false,
@@ -172,7 +208,7 @@ fn main() -> eframe::Result<()> {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             };
-            let audio = audio::spawn(waker(&cc.egui_ctx));
+            let audio = audio::spawn(muted_path, waker(&cc.egui_ctx));
             let (tray, tray_messages) = tray::spawn(waker(&cc.egui_ctx));
             let (hotkeys, hotkey_events) = hotkeys::Hotkeys::start(waker(&cc.egui_ctx));
             let (notifier, block_requests) = notify::Notifier::start(waker(&cc.egui_ctx));
